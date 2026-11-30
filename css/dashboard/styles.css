@@ -528,8 +528,9 @@ html.dark #github-repositories-for-chatgpt {
   flex: none;
   height: 34px;
   justify-content: center;
+  min-width: 34px;
   padding: 2px;
-  width: 34px;
+  width: auto;
 }
 
 #github-repositories-for-chatgpt .ghrc-wooten-link-mark-link:hover {
@@ -545,8 +546,7 @@ html.dark #github-repositories-for-chatgpt {
   filter: var(--ghrc-mark-filter);
   height: 24px;
   object-fit: contain;
-  transform: rotate(8deg);
-  width: 24px;
+  width: auto;
 }
 
 #github-repositories-for-chatgpt .ghrc-wooten-link-search input {
