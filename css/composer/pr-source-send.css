@@ -1,0 +1,38 @@
+#ghrc-pr-source-send-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 32px;
+  height: 32px;
+  width: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: #1a9b50;
+  cursor: pointer;
+}
+
+#ghrc-pr-source-send-button:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+#ghrc-pr-source-send-button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+#ghrc-pr-source-send-button:disabled {
+  opacity: .55;
+  cursor: wait;
+}
+
+#ghrc-pr-source-send-button svg {
+  height: 19px;
+  width: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
