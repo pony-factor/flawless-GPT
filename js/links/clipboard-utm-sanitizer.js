@@ -8,6 +8,7 @@
   // Source-preview favicons are decoration, not cited images. The copied
   // Markdown may include the icon and a bare file name as an extra paragraph.
   const CITATION_PREVIEW_FILE_PATTERN = /^[a-z0-9][a-z0-9_.() -]{0,150}\.(?:docx?|pdf|rtf|txt|html?)$/i;
+  const CITATION_PREVIEW_IMAGE_PATTERN = /^!?\[(?:image|favicon|thumbnail)\]\((https?:\/\/[^\s)]+)\)$/i;
 
   function isCitationFaviconUrl(value) {
     try {
@@ -28,10 +29,9 @@
     if (typeof value !== "string" || !value) return value;
     const lines = value.split(/\r?\n/);
     const removed = new Set();
-    const imageLine = /^!?\[(?:image|favicon|thumbnail)\]\((https?:\/\/[^\s)]+)\)$/i;
     for (let index = 0; index < lines.length; index += 1) {
       const content = lines[index].replace(/^\s*(?:>\s*)+/, "").trim();
-      const match = content.match(imageLine);
+      const match = content.match(CITATION_PREVIEW_IMAGE_PATTERN);
       if (!match || !isCitationFaviconUrl(match[1])) continue;
       removed.add(index);
 
@@ -241,7 +241,7 @@
       .join(lineEnding);
   }
 
-  function restoreCopiedCitations(value, citations = []) {
+  function restoreCopiedCitations(value, citations = [], stripTracking = true) {
     let cursor = 0;
     for (const { text, urls, titles, kind } of citations) {
       if (!text || !urls.length) continue;
@@ -259,10 +259,6 @@
         continue;
       }
       const label = text.replace(/\s*\+\s*\d+\s*$/, "").trim();
-      const links = urls.map((url, index) => {
-        const title = titles?.[index] || (index ? new URL(url).hostname : label);
-        return `- [${title.replace(/([\\[\]])/g, "\\$1")}](${url.replace(/\(/g, "%28").replace(/\)/g, "%29")})`;
-      }).join(value.includes("\r\n") ? "\r\n" : "\n");
       // Native copy emits chips on their own lines, including the +N count.
       // Do not turn ordinary mentions of the publisher in prose into links.
       const escapeLabel = label.split(/\s+/).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
@@ -281,7 +277,22 @@
       const before = Math.min(2, (match[1].match(/\n/g) || []).length);
       const trailing = match[0].match(/(?:\r?\n[ \t]*)+$/)?.[0] || "";
       const after = Math.min(2, (trailing.match(/\n/g) || []).length);
-      const replacement = ending.repeat(before) + links + ending.repeat(after);
+      const precedingLine = value.slice(0, start).trimEnd().split(/\r?\n/).pop();
+      const preview = precedingLine?.match(CITATION_PREVIEW_IMAGE_PATTERN);
+      const explicitLink = preview && isCitationFaviconUrl(preview[1])
+        ? tail.slice(match.index + match[0].length).trimStart().split(/\r?\n/, 1)[0]
+          .match(/^\[[^\]]+\]\((https?:\/\/\S+)\)[ \t]*$/i)?.[1]
+        : null;
+      const links = urls.map((url, index) => {
+        const destination = url.replace(/\(/g, "%28").replace(/\)/g, "%29");
+        if (explicitLink && (explicitLink === destination
+          || (stripTracking && stripTrackingFromUrlValue(explicitLink) === stripTrackingFromUrlValue(destination)))) return "";
+        const title = titles?.[index] || (index ? new URL(url).hostname : label);
+        return `- [${title.replace(/([\\[\]])/g, "\\$1")}](${destination})`;
+      }).filter(Boolean).join(ending);
+      const replacement = links
+        ? ending.repeat(before) + links + ending.repeat(after)
+        : ending.repeat(Math.max(before, after));
       value = value.slice(0, start) + replacement + value.slice(start + match[0].length);
       cursor = start + replacement.length;
     }
@@ -292,19 +303,30 @@
     if (typeof value !== "string" || !value) return value;
     const settings = normalizedCopyOptions(options);
     // Some rich-text serializers expose encoded spaces in their Markdown output.
-    const decoded = value.replace(/&#(?:x0*20|0*32);/gi, " ");
-    let result = stripCitationPreviewThumbnails(convertReferenceLinksToInlineMarkdown(restoreCopiedCitations(decoded, citations)));
+    const encodedSpace = /&#(?:x0*20|0*32);/gi;
+    const decoded = value.split(/(?<=\n)/).map(line => {
+      if (!line.match(encodedSpace)) return line;
+      return line.replace(encodedSpace, " ").replace(/^[ \t]+|[ \t]+(?=\r?\n?$)/g, "");
+    }).join("");
+    const withLinks = convertReferenceLinksToInlineMarkdown(restoreCopiedCitations(decoded, citations, settings.stripTracking));
+    let result = stripCitationPreviewThumbnails(withLinks);
+    const removedPreviews = result !== withLinks;
     // Native card copies can prefix stand-alone links with two spaces. Keep
     // their lines flush left without changing list nesting or indented code.
     let fence = null;
+    let previousBlank = false;
     result = result.split(/(?<=\n)/).map(line => {
       const marker = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
+      const blank = !line.trim();
+      const extraBlank = removedPreviews && blank && previousBlank;
+      previousBlank = blank;
       if (marker) {
         if (!fence) fence = marker[1];
         else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null;
         return line;
       }
       if (fence) return line;
+      if (extraBlank) return "";
       return line.replace(/^ {1,3}(?=\[[^\]\r\n]+\]\(https?:\/\/)/, "");
     }).join("");
     if (settings.stripBold) result = stripMarkdownBold(result);
@@ -430,32 +452,60 @@
     });
     return converter.turndown(root);
   }
-  let copiedCitations = [];
+  let responseCopy = null;
+  let commandCopy = null;
   const nativeCopies = new WeakMap();
   const nativeWritingCopies = new WeakMap();
+  // ChatGPT's document-copy handler can stop the copy event at window
+  // capture, before the document listener can associate its DataTransfer.
+  if (typeof Document !== "undefined") {
+    patchMethod(Document.prototype, "execCommand", (original) => function execCommand(command, ...args) {
+      if (typeof command !== "string" || command.toLowerCase() !== "copy" || !responseCopy) {
+        return original.call(this, command, ...args);
+      }
+      commandCopy = responseCopy;
+      responseCopy = null;
+      try {
+        return original.call(this, command, ...args);
+      } finally {
+        commandCopy = null;
+      }
+    });
+  }
   document.addEventListener?.("copy", (event) => {
     if (copyingWritingBlock && event.clipboardData) {
       nativeWritingCopies.set(event.clipboardData, copiedWritingMarkdown);
       copyingWritingBlock = false;
       copiedWritingMarkdown = null;
     }
-    if (copiedCitations.length && event.clipboardData) {
-      nativeCopies.set(event.clipboardData, copiedCitations);
-      copiedCitations = [];
+    const copy = commandCopy || responseCopy;
+    if (copy && event.clipboardData) {
+      nativeCopies.set(event.clipboardData, copy);
+      responseCopy = null;
     }
   }, true);
   if (typeof DataTransfer !== "undefined") {
     patchMethod(DataTransfer.prototype, "setData", (original) => function setData(type, value) {
-      const citations = nativeCopies.get(this);
-      if (citations) {
-        if (type.toLowerCase() === "text/plain") value = sanitizeCopiedText(value, copyFormattingOptions(), citations);
-        if (type.toLowerCase() === "text/html") value = sanitizeCopiedHtml(value, copyFormattingOptions(), citations);
+      const copy = nativeCopies.get(this) || commandCopy;
+      if (copy) {
+        const format = type.toLowerCase();
+        // Keep the native Markdown flavor when both formats are available.
+        // Rich-text paste can split tables with block content in their cells.
+        if (format === "text/plain") {
+          value = sanitizeCopiedText(value, copyFormattingOptions(), copy.citations);
+          if (!copy.writing && (copy.hasTable || /<table\b/i.test(this.getData("text/html")))) {
+            this.clearData("text/html");
+          }
+        } else if (format === "text/html") {
+          if (!copy.writing && (copy.hasTable || /<table\b/i.test(value)) && this.getData("text/plain")) return;
+          value = sanitizeCopiedHtml(value, copyFormattingOptions(), copy.citations);
+        }
       }
       return original.call(this, type, value);
     });
   }
   document.addEventListener?.("click", (event) => {
-    copiedCitations = [];
+    responseCopy = null;
     copyingWritingBlock = false;
     copiedWritingMarkdown = null;
     const button = event.target?.closest?.('button, [role="button"], [data-d-component="pressable"]');
@@ -467,24 +517,31 @@
     const editor = writingBlock?.querySelector('[contenteditable="true"]');
     if (editor) copiedWritingMarkdown = writingMarkdown(editor, true);
     let turn = button.closest('article, [data-testid^="conversation-turn-"], [data-turn="assistant"], [data-dil-message-id]');
-    if (!turn || !sourceControls(turn).length) {
+    let controls = turn ? sourceControls(turn) : [];
+    if (!turn || !controls.length) {
       // DIL places the toolbar outside its message element. Find the smallest
       // common container with citations and exactly this response's Copy control.
-      turn = null;
       for (let parent = button.parentElement; parent && !parent.matches("main, body"); parent = parent.parentElement) {
         const copies = [...parent.querySelectorAll('button, [role="button"]')].filter(control =>
-          !control.closest("pre") && /^(?:Copy|Copy response)$/i.test(control.getAttribute("aria-label") || control.textContent.trim()));
+          !control.closest("pre") && (control.matches('[data-testid="copy-turn-btn"]')
+            || /^(?:Copy|Copy response)$/i.test(control.getAttribute("aria-label") || control.textContent.trim())));
         if (copies.length > 1) break;
-        if (sourceControls(parent).length) { turn = parent; break; }
+        const sources = sourceControls(parent);
+        if (sources.length || parent.querySelector("table")) {
+          turn = parent;
+          controls = sources;
+          if (sources.length) break;
+        }
       }
     }
-    if (!turn) return;
-    for (const chip of sourceControls(turn)) {
+    const citations = [];
+    responseCopy = { citations, writing: copyingWritingBlock, hasTable: Boolean(turn?.querySelector("table")) };
+    for (const chip of controls) {
       const item = !chip.matches('[data-d-component="popover-trigger"]');
       try {
         const urls = JSON.parse(chip.getAttribute("data-ghrc-citation-urls") || "[]");
         const sources = JSON.parse(chip.getAttribute("data-ghrc-citation-sources") || "[]");
-        if (urls.length) copiedCitations.push({ text: chip.innerText || chip.textContent, urls,
+        if (urls.length) citations.push({ text: chip.innerText || chip.textContent, urls,
           kind: item ? "item" : "citation",
           titles: urls.map(url => sources.find(source => source.url === url)?.title || "") });
       } catch { /* Unresolved citations retain the native copy output. */ }
@@ -497,28 +554,27 @@
         ?? writingMarkdown(data.getData("text/html") || data.getData("text/plain"), true, Boolean(data.getData("text/html")));
       if (markdown) {
         data.clearData();
-        data.setData("text/plain", sanitizeCopiedText(markdown, copyFormattingOptions(), nativeCopies.get(data) || []));
+        data.setData("text/plain", sanitizeCopiedText(markdown, copyFormattingOptions(), nativeCopies.get(data)?.citations));
         event.preventDefault();
       }
       return;
     }
-    const citations = event.clipboardData && nativeCopies.get(event.clipboardData);
-    if (!citations?.length) return;
+    const data = event.clipboardData;
+    const copy = data && nativeCopies.get(data);
+    if (!copy || data.getData("text/plain")) return;
     const selection = window.getSelection();
     const field = document.activeElement;
-    const text = event.clipboardData.getData("text/plain")
-      || (typeof field?.value === "string" && field.selectionStart != null
-        ? field.value.slice(field.selectionStart, field.selectionEnd) : selection?.toString());
+    const text = typeof field?.value === "string" && field.selectionStart != null
+      ? field.value.slice(field.selectionStart, field.selectionEnd) : selection?.toString();
     if (!text) return;
-    let html = event.clipboardData.getData("text/html");
+    let html = data.getData("text/html");
     if (!html && selection?.rangeCount) {
       const container = document.createElement("div");
       container.append(selection.getRangeAt(0).cloneContents());
       html = container.innerHTML;
     }
-    const options = copyFormattingOptions();
-    event.clipboardData.setData("text/plain", sanitizeCopiedText(text, options, citations));
-    if (html) event.clipboardData.setData("text/html", sanitizeCopiedHtml(html, options, citations));
+    data.setData("text/plain", text);
+    if (html) data.setData("text/html", html);
     event.preventDefault();
   });
   const clipboardPrototype = typeof Clipboard !== "undefined"
@@ -527,8 +583,8 @@
 
   if (clipboardPrototype) {
     patchMethod(clipboardPrototype, "writeText", (original) => function writeText(text) {
-      const citations = copiedCitations;
-      copiedCitations = [];
+      const citations = responseCopy?.citations;
+      responseCopy = null;
       const writing = copyingWritingBlock;
       copyingWritingBlock = false;
       const value = sanitizeCopiedText(copiedWritingMarkdown ?? writingMarkdown(String(text), writing), copyFormattingOptions(), citations);
@@ -540,8 +596,9 @@
       patchMethod(clipboardPrototype, "write", (original) => function write(items) {
         try {
           const options = copyFormattingOptions();
-          const citations = copiedCitations;
-          copiedCitations = [];
+          const copy = responseCopy;
+          const citations = copy?.citations;
+          responseCopy = null;
           const writing = copyingWritingBlock;
           copyingWritingBlock = false;
           const markdown = copiedWritingMarkdown;
@@ -557,7 +614,8 @@
               return new ClipboardItem({ "text/plain": source.then(text => new Blob(
                 [sanitizeCopiedText(text, options, citations)], { type: "text/plain" })) });
             }
-            for (const type of item.types) {
+            const types = copy?.hasTable && item.types.includes("text/plain") ? ["text/plain"] : item.types;
+            for (const type of types) {
               const blob = item.getType(type);
               if (type === "text/plain") {
                 data[type] = blob.then(async (value) => new Blob(

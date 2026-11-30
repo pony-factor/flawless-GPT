@@ -271,7 +271,14 @@ test('removes a citation favicon and its standalone DOC filename from copied blo
 
 test('removes a standalone favicon without swallowing the following content', () => {
   const input = 'One\n\n![image](https://www.google.com/s2/favicons?domain=sec.gov&sz=32)\n\nTwo';
-  assert.equal(sanitizeCopiedText(input), 'One\n\n\nTwo');
+  assert.equal(sanitizeCopiedText(input), 'One\n\nTwo');
+});
+
+test('keeps the authored link when the adjacent source card points to the same URL', () => {
+  const input = 'See the incident.&#x20;\n\n[image](https://www.google.com/s2/favicons?domain=example.com&sz=32)'
+    + '\n\nExample\n\n\n\n[Incident details](https://example.com/incident)';
+  assert.equal(sanitizeCopiedText(input, {}, [{ text: 'Example', urls: ['https://example.com/incident?utm_source=chatgpt.com'] }]),
+    'See the incident.\n\n[Incident details](https://example.com/incident)');
 });
 
 test('preserves image citations and document filenames that are actual content', () => {
