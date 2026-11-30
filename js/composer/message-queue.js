@@ -1619,6 +1619,53 @@
     }
   }
 
+  // PR sending is an explicit foreground operation, not a FIFO job.
+  function prComposerReady(composer) {
+    return Boolean(context.active() && composer && composer === findComposerInput()
+      && stateLoaded && !routeSyncRunning && activeKey === conversationKey()
+      && conversationIdFromPath() && !queue.length && !nativeSubmissionPending()
+      && !sendingItemId && !enqueueRunning && !interruptRunning
+      && queueCanAdvance(lifecycleSnapshot(), COMPLETE_SETTLE_MS)
+      && !hasComposerContext(composer) && !composerMentions(composer).length
+      && !composer.querySelector('[data-prompt-link-href], [app-mention-path]'));
+  }
+
+  function getPrComposerDraft() {
+    const composer = findComposerInput();
+    if (!prComposerReady(composer)) return null;
+    const text = composerText(composer);
+    if (!text.trim()) return null;
+    return { composer, text, route: location.href, key: activeKey,
+      userTurns: roleTurns("user").length, assistantTurns: roleTurns("assistant").length };
+  }
+
+  async function sendPrComposerPrompt(draft, suffix) {
+    const composer = draft?.composer;
+    const same = () => prComposerReady(composer) && location.href === draft.route
+      && activeKey === draft.key && roleTurns("user").length === draft.userTurns
+      && roleTurns("assistant").length === draft.assistantTurns;
+    if (!same() || composerText(composer) !== draft.text || typeof suffix !== "string" || !suffix.trim()) return false;
+    const prompt = draft.text + "\n\n" + suffix;
+    // Prepare reasoning before changing the user's draft.
+    if (!await prepareNormalReasoning(composer) || !same() || composerText(composer) !== draft.text) return false;
+    window.dispatchEvent(new Event("ghrc:before-composer-send"));
+    if (!same() || composerText(composer) !== draft.text) return false;
+    if (!await replaceComposerText(composer, prompt)) return false;
+    const deadline = Date.now() + SUBMIT_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if (!same() || !textMatchesComposer(composer, prompt)) return false;
+      const send = findSendButton(composer);
+      if (send && !send.disabled && send.getAttribute("aria-disabled") !== "true"
+        && !/stop|interrupt|steer/i.test(send.getAttribute("aria-label") || "")
+        && !/stop|interrupt|steer/i.test(send.getAttribute("data-testid") || "")) {
+        if (!clickNormalSend(send)) return false;
+        return await waitForSubmission(composer, prompt, draft.userTurns);
+      }
+      await new Promise(resolve => window.setTimeout(resolve, 80));
+    }
+    return false;
+  }
+
   // Content scripts share an isolated world; clipboard sends bypass the queue
   // when idle, and otherwise join the FIFO without clicking Stop.
   globalThis.__ghrcMessageQueue = {
@@ -1635,6 +1682,8 @@
     findComposerInput,
     findActionButton,
     findNativeSend: findSendButton,
+    getPrComposerDraft,
+    sendPrComposerPrompt: (draft, suffix) => context.run(() => sendPrComposerPrompt(draft, suffix)),
     getDispatcherLifecycle() {
       const composer = findComposerInput();
       return {
