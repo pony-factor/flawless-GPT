@@ -132,10 +132,11 @@ html.dark #github-repositories-for-chatgpt {
   border: 0;
   cursor: pointer;
   display: inline-flex;
-  height: 32px;
+  flex: none;
+  height: 35px;
   justify-content: center;
   padding: 1px;
-  width: 32px;
+  width: 35px;
 }
 
 #github-repositories-for-chatgpt .ghrc-dispatcher-art {
