@@ -114,7 +114,6 @@ html.dark #github-repositories-for-chatgpt {
   font-family: inherit;
 }
 
-#github-repositories-for-chatgpt .ghrc-chat-dispatcher,
 #github-repositories-for-chatgpt .ghrc-state button,
 #github-repositories-for-chatgpt .ghrc-pagination button {
   background: var(--ghrc-canvas-subtle);
@@ -129,22 +128,25 @@ html.dark #github-repositories-for-chatgpt {
 
 #github-repositories-for-chatgpt .ghrc-chat-dispatcher {
   align-items: center;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
   display: inline-flex;
-  height: 32px;
+  flex: none;
+  height: 35px;
   justify-content: center;
-  padding: 2px;
-  width: 32px;
+  padding: 1px;
+  width: 35px;
 }
 
 #github-repositories-for-chatgpt .ghrc-dispatcher-art {
   display: block;
-  height: 26px;
+  height: 33px;
   object-fit: contain;
   pointer-events: none;
-  width: 26px;
+  width: 33px;
 }
 
-#github-repositories-for-chatgpt .ghrc-chat-dispatcher:hover,
 #github-repositories-for-chatgpt .ghrc-state button:hover,
 #github-repositories-for-chatgpt .ghrc-pagination button:hover:not(:disabled) {
   border-color: var(--ghrc-fg-muted);
