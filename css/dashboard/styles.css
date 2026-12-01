@@ -134,16 +134,16 @@ html.dark #github-repositories-for-chatgpt {
   display: inline-flex;
   height: 32px;
   justify-content: center;
-  padding: 2px;
+  padding: 1px;
   width: 32px;
 }
 
 #github-repositories-for-chatgpt .ghrc-dispatcher-art {
   display: block;
-  height: 26px;
+  height: 33px;
   object-fit: contain;
   pointer-events: none;
-  width: 26px;
+  width: 33px;
 }
 
 #github-repositories-for-chatgpt .ghrc-state button:hover,

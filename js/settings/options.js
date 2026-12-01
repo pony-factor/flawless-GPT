@@ -126,6 +126,7 @@ const dismissHistoryRateLimitModalInput = document.getElementById("dismiss-histo
 const showGithubProfileShortcutInput = document.getElementById("show-github-profile-shortcut");
 const hideUsageCardInput = document.getElementById("hide-usage-card");
 const hideUpgradePromotionsInput = document.getElementById("hide-upgrade-promotions");
+const hideComposerBannersInput = document.getElementById("hide-composer-banners");
 const hideScheduledRecommendationsInput = document.getElementById("hide-scheduled-recommendations");
 const blockChatgptDesktopNotificationsInput = document.getElementById("block-chatgpt-desktop-notifications");
 const hideHomeSuggestionsInput = document.getElementById("hide-home-suggestions");
@@ -488,6 +489,7 @@ async function loadSettings() {
     showGithubProfileShortcut: false,
     hideUsageCard: true,
     hideUpgradePromotions: true,
+    hideModelRetirementBanners: false,
     hideScheduledRecommendations: true,
     blockChatgptDesktopNotifications: true,
     hideCookiePreferences: false,
@@ -569,6 +571,7 @@ async function loadSettings() {
   showGithubProfileShortcutInput.checked = settings.showGithubProfileShortcut === true;
   hideUsageCardInput.checked = settings.hideUsageCard !== false;
   hideUpgradePromotionsInput.checked = Boolean(settings.hideUpgradePromotions);
+  hideComposerBannersInput.checked = settings.hideModelRetirementBanners === true;
   hideScheduledRecommendationsInput.checked = settings.hideScheduledRecommendations !== false;
   blockChatgptDesktopNotificationsInput.checked = settings.blockChatgptDesktopNotifications !== false;
   hideHomeSuggestionsInput.checked = settings.hideHomeSuggestions !== false;
@@ -692,6 +695,7 @@ async function saveSettings() {
       showGithubProfileShortcut: showGithubProfileShortcutInput.checked,
       hideUsageCard: hideUsageCardInput.checked,
       hideUpgradePromotions: hideUpgradePromotionsInput.checked,
+      hideModelRetirementBanners: hideComposerBannersInput.checked,
       hideScheduledRecommendations: hideScheduledRecommendationsInput.checked,
       blockChatgptDesktopNotifications: blockChatgptDesktopNotificationsInput.checked,
       hideCookiePreferences: hideCookiePreferencesInput.checked,
