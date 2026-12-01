@@ -6,10 +6,14 @@ const vm = require("node:vm");
 
 const read = (file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8");
 const source = read("js/github/profile-shortcut.js");
+const lifecycle = read("js/core/extension-context.js");
 
 function fixture(initial = false) {
   let login = "example-user";
-  let onChange, onMutation, cleanup;
+  let onChange, onMutation;
+  let disconnected = false;
+  let laterCleanup = false;
+  const listeners = new Map();
   const frames = new Map();
   let frameId = 0;
   const children = [];
@@ -48,28 +52,26 @@ function fixture(initial = false) {
       return null;
     },
     createElement: element,
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(name, fn) { listeners.set(name, fn); },
+    removeEventListener(name, fn) { if (listeners.get(name) === fn) listeners.delete(name); },
   };
-  vm.runInNewContext(source, {
+  const sandbox = vm.createContext({
     document,
-    chrome: { storage: {
+    chrome: { runtime: { id: "fixture" }, storage: {
       local: { async get() { return { showGithubProfileShortcut: initial }; } },
-      onChanged: { addListener(fn) { onChange = fn; }, removeListener() {} },
+      onChanged: { addListener(fn) { onChange = fn; }, removeListener(fn) { if (onChange === fn) onChange = undefined; } },
     } },
-    __ghrcExtensionContext: {
-      active: () => true,
-      run: (fn) => fn(),
-      onStop(fn) { cleanup = fn; },
-    },
     MutationObserver: class {
       constructor(fn) { onMutation = fn; }
       observe() {}
-      disconnect() {}
+      disconnect() { disconnected = true; }
     },
     requestAnimationFrame(fn) { frames.set(++frameId, fn); return frameId; },
     cancelAnimationFrame(id) { frames.delete(id); },
   });
+  vm.runInContext(lifecycle, sandbox);
+  vm.runInContext(source, sandbox);
+  sandbox.__ghrcExtensionContext.onStop(() => { laterCleanup = true; });
   const flush = () => {
     for (const [id, fn] of frames) { frames.delete(id); fn(); }
   };
@@ -88,7 +90,20 @@ function fixture(initial = false) {
       children.push(logo);
       this.mutate();
     },
-    stop() { cleanup(); },
+    stop(mode = "missing-runtime") {
+      onMutation?.(); // Leave a refresh pending when the context is invalidated.
+      if (mode === "missing-storage") sandbox.chrome.storage = undefined;
+      if (mode === "throw-on-removal") {
+        sandbox.chrome.storage.onChanged.removeListener = () => { throw new Error("Extension context invalidated."); };
+      }
+      sandbox.chrome.runtime = undefined;
+      return sandbox.__ghrcExtensionContext.active();
+    },
+    get pendingFrames() { return frames.size; },
+    get disconnected() { return disconnected; },
+    get laterCleanup() { return laterCleanup; },
+    get hasTurboListener() { return listeners.has("turbo:render"); },
+    get hasStorageListener() { return Boolean(onChange); },
   };
 }
 
@@ -118,9 +133,24 @@ test("stored enabled preference mounts the shortcut and cleanup removes it", asy
   const f = fixture(true);
   await f.ready();
   assert.equal(f.children.length, 2);
-  f.stop();
+  assert.equal(f.stop(), false);
   assert.deepEqual(f.children, [f.logo]);
+  assert.equal(f.hasStorageListener, false);
 });
+
+for (const mode of ["missing-storage", "throw-on-removal"]) {
+  test(`invalidated profile shortcut cleans up with ${mode}`, async () => {
+    const f = fixture(true);
+    await f.ready();
+    assert.equal(f.children.length, 2);
+    assert.equal(f.stop(mode), false);
+    assert.deepEqual(f.children, [f.logo]);
+    assert.equal(f.pendingFrames, 0);
+    assert.equal(f.disconnected, true);
+    assert.equal(f.hasTurboListener, false);
+    assert.equal(f.laterCleanup, true);
+  });
+}
 
 test("both settings surfaces and GitHub-wide manifest wiring are present", () => {
   for (const page of ["options.html", "popup.html"]) {
