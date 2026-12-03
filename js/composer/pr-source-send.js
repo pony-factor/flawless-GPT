@@ -54,6 +54,9 @@
   const shareDialog = () => [...document.querySelectorAll('[role="dialog"], dialog')]
     .find(node => visible(node) && copyControl(node)
       && /shar(?:e|ed|ing)/i.test(node.getAttribute("aria-label") || node.textContent || ""));
+  const shareNotifications = () => [...document.querySelectorAll(
+    '[data-sonner-toast], [data-radix-toast-root], [role="status"], [role="alert"], [aria-label^="Notifications"] li'
+  )].filter(node => visible(node) && /^Public link copied\b/i.test(node.textContent.trim()));
   const nativeShare = () => [...document.querySelectorAll(
     '[data-testid="share-chat-button"], [data-testid="chat-header-share-button"], header button, #conversation-header button'
   )].find(node => visible(node) && (node.matches('[data-testid="share-chat-button"], [data-testid="chat-header-share-button"]')
@@ -66,6 +69,7 @@
   let scheduled = false;
 
   function displayedUrl(dialog) {
+    if (!dialog) return "";
     const urls = [...dialog.querySelectorAll('input, textarea, a[href]')]
       .map(node => validShareUrl(node.value || node.getAttribute("href"))).filter(Boolean);
     return new Set(urls).size === 1 ? urls[0] : "";
@@ -78,11 +82,12 @@
   function reset(job, message = "") {
     if (pending !== job) return;
     pending = null;
+    job.confirmation?.remove();
     if (message && location.href === job.route && context.active()) window.alert(message);
     scheduleMount();
   }
 
-  async function start(event) {
+  function start(event) {
     if (!event.isTrusted || pending || !context.active()) return;
     if (!sharePath()) {
       window.alert("Start a saved ChatGPT conversation before sharing it for a PR.");
@@ -98,19 +103,58 @@
       window.alert("This draft already contains PR creation instructions. Review it before sending.");
       return;
     }
-    const job = { route: location.href, draft, before: readClipboard(), dialog: null, copying: false };
+    const confirmation = document.createElement("dialog");
+    confirmation.id = "ghrc-pr-source-confirmation";
+    confirmation.setAttribute("aria-labelledby", "ghrc-pr-source-confirmation-title");
+    confirmation.setAttribute("aria-describedby", "ghrc-pr-source-confirmation-description");
+    confirmation.innerHTML = `<h2 id="ghrc-pr-source-confirmation-title">Share chat and send PR request?</h2>
+      <p id="ghrc-pr-source-confirmation-description">Anyone with the public link can view this conversation.</p>
+      <form method="dialog">
+        <button autofocus>Cancel</button>
+        <button type="button">Share and send</button>
+      </form>`;
+    const job = { route: location.href, draft, confirmation, dialog: null, copying: false };
     pending = job;
+    confirmation.addEventListener("close", () => {
+      if (job.confirmation) reset(job);
+    }, { once: true });
+    confirmation.querySelector('button[type="button"]').addEventListener("click", event => {
+      if (!event.isTrusted || !current(job)) return;
+      job.confirmation = null;
+      confirmation.close();
+      confirmation.remove();
+      void openNativeShare(job);
+    });
+    document.body.append(confirmation);
+    confirmation.showModal();
     scheduleMount();
+  }
+
+  async function openNativeShare(job) {
+    const draft = queue()?.getPrComposerDraft?.();
+    const share = nativeShare();
+    if (!draft || draft.composer !== job.draft.composer || draft.text !== job.draft.text
+      || draft.userTurns !== job.draft.userTurns || draft.assistantTurns !== job.draft.assistantTurns
+      || !share || shareDialog() || document.querySelector('[role="dialog"][aria-modal="true"]')) {
+      return reset(job, "The chat or draft changed. Check it and retry the PR request.");
+    }
+    const existingNotifications = new Set(shareNotifications());
+    job.before = readClipboard();
     try {
       share.click();
-      // This bounded wait belongs only to the user's foreground interaction.
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + 8000;
       while (current(job) && Date.now() < deadline) {
+        if (job.copying) return;
         const dialog = shareDialog();
         if (dialog) { job.dialog = dialog; return; }
+        if (shareNotifications().some(node => !existingNotifications.has(node))) {
+          job.copying = true;
+          await finish(job, "");
+          return;
+        }
         await delay(50);
       }
-      reset(job, "ChatGPT's Share dialog was not available. Your draft was not sent.");
+      reset(job, "ChatGPT did not confirm that it copied a public link. Your draft was not sent.");
     } catch (error) {
       context.handleError(error);
       reset(job, "Could not open ChatGPT's Share dialog. Your draft was not sent.");
@@ -197,6 +241,7 @@
   const observer = new MutationObserver(scheduleMount);
   observer.observe(document.documentElement, { childList: true, subtree: true });
   context.onStop(() => {
+    pending?.confirmation?.remove();
     pending = null;
     observer.disconnect();
     document.removeEventListener("click", onCopy, true);
