@@ -1,3 +1,10 @@
+const ISSUE_TITLE_CACHE_KEY = "githubIssueTitleCache";
+const ISSUE_TITLE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const ISSUE_TITLE_RETRY_MS = 5 * 60 * 1000;
+const ISSUE_TITLE_CACHE_LIMIT = 48;
+const pendingIssueTitles = new Map();
+let issueTitleCacheWrites = Promise.resolve();
+
 // GitHub blocks framing. Read its API rather than embedding the website.
 function githubPreviewRoute(value) {
   const url = new URL(value);
@@ -63,8 +70,9 @@ function githubPreviewPath(parts) {
   return parts.map(encodeURIComponent).join("/");
 }
 
-async function loadGitHubLinkPreview(value) {
+async function loadGitHubLinkPreview(value, titleOnly = false) {
   const route = githubPreviewRoute(value);
+  if (titleOnly && route.kind !== "issues") throw new Error("Expected a GitHub issue URL.");
   const tokens = await TokenVault.loadTokens({ refresh: true });
   // Credentials stay in this worker and are only sent to the fixed GitHub API origin.
   async function request(endpoint) {
@@ -202,6 +210,10 @@ async function loadGitHubLinkPreview(value) {
   }
 
   const data = await request(route.endpoint);
+  if (titleOnly) {
+    if (data.pull_request || typeof data.title !== "string") throw new Error("Issue title unavailable.");
+    return { ok: true, title: data.title };
+  }
   if (route.kind === "commit") {
     result.title = data.commit.message.split("\n")[0];
     result.body = data.commit.message.split("\n").slice(1).join("\n").trim();
@@ -297,13 +309,67 @@ async function loadGitHubLinkPreview(value) {
   return result;
 }
 
+async function readIssueTitleCache() {
+  try {
+    const stored = await chrome.storage.local.get({ [ISSUE_TITLE_CACHE_KEY]: {} });
+    return stored[ISSUE_TITLE_CACHE_KEY] || {};
+  } catch {
+    return {};
+  }
+}
+
+function saveIssueTitleCacheEntry(key, entry) {
+  // Serialize writes because multiple pinned issues can resolve together.
+  issueTitleCacheWrites = issueTitleCacheWrites.then(async () => {
+    const cache = await readIssueTitleCache();
+    cache[key] = entry;
+    const entries = Object.entries(cache)
+      .filter(([, item]) => item?.expiresAt > Date.now())
+      .sort((a, b) => b[1].fetchedAt - a[1].fetchedAt)
+      .slice(0, ISSUE_TITLE_CACHE_LIMIT);
+    await chrome.storage.local.set({ [ISSUE_TITLE_CACHE_KEY]: Object.fromEntries(entries) });
+  }).catch(() => {});
+  return issueTitleCacheWrites;
+}
+
+async function loadCachedGitHubIssueTitle(url) {
+  const route = githubPreviewRoute(url);
+  if (route.kind !== "issues") throw new Error("Expected a GitHub issue URL.");
+  const key = route.endpoint.toLowerCase();
+  if (pendingIssueTitles.has(key)) return pendingIssueTitles.get(key);
+
+  const request = (async () => {
+    const entry = (await readIssueTitleCache())[key];
+    if (entry?.expiresAt > Date.now() && typeof entry.title === "string") {
+      return { ok: true, title: entry.title };
+    }
+    const result = await loadGitHubLinkPreview(url, true).catch(() => ({ ok: true, title: "" }));
+    const title = result.title.trim();
+    const fetchedAt = Date.now();
+    await saveIssueTitleCacheEntry(key, {
+      title, fetchedAt, expiresAt: fetchedAt + (title ? ISSUE_TITLE_CACHE_TTL_MS : ISSUE_TITLE_RETRY_MS),
+    });
+    return { ok: true, title };
+  })();
+  pendingIssueTitles.set(key, request);
+  try {
+    return await request;
+  } finally {
+    pendingIssueTitles.delete(key);
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type !== "load-github-link-preview") return false;
-  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith("https://chatgpt.com/")) {
+  const titleOnly = message?.type === "load-github-issue-title";
+  if (!titleOnly && message?.type !== "load-github-link-preview") return false;
+  const fromSettings = titleOnly && ["options.html", "popup.html"].some(page =>
+    sender.url?.split(/[?#]/, 1)[0] === `chrome-extension://${chrome.runtime.id}/${page}`);
+  if (sender.id !== chrome.runtime.id || (!fromSettings && !sender.url?.startsWith("https://chatgpt.com/"))) {
     sendResponse({ ok: false, error: "GitHub previews are only available from ChatGPT." });
     return false;
   }
-  loadGitHubLinkPreview(message.url)
+  const request = titleOnly ? loadCachedGitHubIssueTitle(message.url) : loadGitHubLinkPreview(message.url);
+  request
     .then(sendResponse)
     .catch(error => sendResponse({ ok: false, error: error.message }));
   return true;

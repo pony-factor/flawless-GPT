@@ -57,7 +57,7 @@ async function fixture(settings = {}, githubResponse = null, nativeSplitSupporte
         onMessage: { addListener: fn => runtimeListeners.push(fn) },
         sendMessage: async message => {
           previewRequests.push(message);
-          if (message.type === 'load-github-link-preview') return githubResponse;
+          if (['load-github-link-preview', 'load-github-issue-title'].includes(message.type)) return githubResponse;
           if (message.type === 'open-native-split-view') return { ok: window.nativeSplitSupported };
           return { ok: true };
         },
@@ -465,6 +465,44 @@ test('sidebar mode adds only the sidebar action and preserves normal new-tab cli
   assert.ok(preview.width > 576);
   assert.ok(preview.x >= 1279 - preview.width);
   assert.equal(await page.locator('html').getAttribute('data-ghrc-link-preview'), 'right');
+  await page.close();
+});
+
+test('pinned issue cards show GitHub titles without a shelf heading or sidebar action', async () => {
+  const repository = 'organization-with-a-long-name/repository-with-a-very-long-name';
+  const issueNumber = '123456789';
+  const url = `https://github.com/${repository}/issues/${issueNumber}`;
+  const page = await fixture({ openExternalLinksInSplitView: true, pinnedIssues: [{ url }] },
+    { ok: true, title: 'Keep the conversation in place' }, false,
+    '<div id="github-repositories-for-chatgpt"></div>');
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.addStyleTag({ content: read('css/dashboard/pinned-issues.css') });
+  await page.addScriptTag({ content: read('js/dashboard/pinned-issues-model.js') });
+  await page.addScriptTag({ content: read('js/dashboard/pinned-issues.js') });
+  const shelf = page.locator('#ghrc-pinned-issues');
+  const card = shelf.getByRole('link', { name: /Keep the conversation in place/ });
+  await card.waitFor();
+  assert.equal(await card.getAttribute('href'), url);
+  assert.equal(await card.getAttribute('target'), '_blank');
+  assert.equal(await shelf.getByRole('heading').count(), 0);
+  assert.equal(await shelf.getByRole('button', { name: 'Open link beside chat' }).count(), 0);
+  const subtitle = card.locator('small');
+  assert.equal(await subtitle.textContent(), `${repository} · #${issueNumber}`);
+  const layout = await subtitle.evaluate(element => {
+    const path = document.createRange();
+    path.selectNodeContents(element.firstChild);
+    const number = document.createRange();
+    number.selectNodeContents(element.querySelector('span'));
+    return {
+      pathLines: path.getClientRects().length,
+      numberLines: number.getClientRects().length,
+      fits: element.scrollWidth <= element.clientWidth,
+    };
+  });
+  assert.ok(layout.pathLines > 1);
+  assert.equal(layout.numberLines, 1);
+  assert.ok(layout.fits);
+  assert.deepEqual(page.errors, []);
   await page.close();
 });
 

@@ -9,13 +9,14 @@
   const urlInput = document.getElementById("pinned-issue-url");
   const labelInput = document.getElementById("pinned-issue-label");
   const status = document.getElementById("pinned-issues-status");
+  const titleRequests = new Map();
   let issues = [], dragged = null, queue = Promise.resolve();
   function message(value, state = "") {
     status.textContent = value;
     status.dataset.state = state;
   }
   function save() {
-    const snapshot = issues.map(({url,label})=>({url,label}));
+    const snapshot = issues.map(({url,label,title})=>({url,label,title}));
     queue = queue.catch(()=>{}).then(()=>chrome.storage.local.set({[KEY]:snapshot}));
     return queue.catch(error=>message("Saving issues failed: " + error.message, "error"));
   }
@@ -42,7 +43,7 @@
   function entry(issue) {
     const row = template.content.firstElementChild.cloneNode(true);
     row.dataset.url = issue.url;
-    row.querySelector(".pinned-issue-name").textContent = issue.label || `${issue.repository} #${issue.number}`;
+    row.querySelector(".pinned-issue-name").textContent = model.displayTitle(issue);
     row.querySelector(".pinned-issue-repository").textContent = `${issue.owner}/${issue.repository} · #${issue.number}`;
     row.querySelector(".move-issue-up").addEventListener("click",()=>move(row,-1));
     row.querySelector(".move-issue-down").addEventListener("click",()=>move(row,1));
@@ -53,6 +54,7 @@
       render(); void save();
     });
     row.querySelector(".remove-issue").addEventListener("click",()=>{
+      titleRequests.delete(issue.url.toLowerCase());
       issues = issues.filter(pin=>pin.url.toLowerCase()!==issue.url.toLowerCase());
       render(); void save();
     });
@@ -66,6 +68,19 @@
     }
     list.replaceChildren(...issues.map(entry));controls();
   }
+  async function fillTitle(url) {
+    const key = url.toLowerCase();
+    if (titleRequests.has(key)) return;
+    const request = model.fetchTitle(url);
+    titleRequests.set(key,request);
+    const title = await request;
+    if (titleRequests.get(key)!==request) return;
+    titleRequests.delete(key);
+    const pin = issues.find(issue=>issue.url.toLowerCase()===key);
+    if (!pin || pin.title || !title) return;
+    pin.title=title;
+    render();void save();
+  }
   function add() {
     let issue;
     try { issue=model.parseIssueUrl(urlInput.value); }
@@ -76,9 +91,11 @@
     if (issues.length>=model.MAX_ISSUES) {
       message(`You can pin up to ${model.MAX_ISSUES} issues.`,"error");return;
     }
-    issues.push({...issue,label:labelInput.value.trim().slice(0,120)});
+    const label = labelInput.value.trim().slice(0,120);
+    issues.push({...issue,label,title:""});
     urlInput.value="";labelInput.value="";
     render();void save();message("Issue pinned.","success");
+    if (!label) void fillTitle(issue.url);
   }
   document.getElementById("add-pinned-issue").addEventListener("click",add);
   [urlInput,labelInput].forEach(input=>input.addEventListener("keydown",event=>{
@@ -105,5 +122,8 @@
   });
   chrome.storage.local.get({[KEY]:[]}).then(stored=>{
     issues=model.normalizePinnedIssues(stored[KEY]);render();
+    for (const issue of issues) {
+      if (!issue.label && !issue.title) void fillTitle(issue.url);
+    }
   }).catch(error=>message(error.message,"error"));
 })();
