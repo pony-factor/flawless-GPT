@@ -1634,7 +1634,6 @@
     const composer = findComposerInput();
     if (!prComposerReady(composer)) return null;
     const text = composerText(composer);
-    if (!text.trim()) return null;
     return { composer, text, route: location.href, key: activeKey,
       userTurns: roleTurns("user").length, assistantTurns: roleTurns("assistant").length };
   }
@@ -1645,7 +1644,7 @@
       && activeKey === draft.key && roleTurns("user").length === draft.userTurns
       && roleTurns("assistant").length === draft.assistantTurns;
     if (!same() || composerText(composer) !== draft.text || typeof suffix !== "string" || !suffix.trim()) return false;
-    const prompt = draft.text + "\n\n" + suffix;
+    const prompt = draft.text.trim() ? draft.text + "\n\n" + suffix : suffix;
     // Prepare reasoning before changing the user's draft.
     if (!await prepareNormalReasoning(composer) || !same() || composerText(composer) !== draft.text) return false;
     window.dispatchEvent(new Event("ghrc:before-composer-send"));

@@ -36,3 +36,43 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+#ghrc-pr-source-confirmation {
+  box-sizing: border-box;
+  max-width: min(26rem, calc(100vw - 2rem));
+  margin: auto;
+  padding: 1.25rem;
+  border: 1px solid var(--border-medium, GrayText);
+  border-radius: 1rem;
+  background: var(--main-surface-primary, Canvas);
+  color: var(--text-primary, CanvasText);
+}
+
+#ghrc-pr-source-confirmation::backdrop {
+  background: rgb(0 0 0 / 50%);
+}
+
+#ghrc-pr-source-confirmation h2 {
+  font-weight: 600;
+}
+
+#ghrc-pr-source-confirmation p {
+  margin-block: .5rem 1rem;
+}
+
+#ghrc-pr-source-confirmation form {
+  display: flex;
+  justify-content: flex-end;
+  gap: .5rem;
+}
+
+#ghrc-pr-source-confirmation button {
+  padding: .4rem .85rem;
+  border: 1px solid var(--border-medium, GrayText);
+  border-radius: 9999px;
+}
+
+#ghrc-pr-source-confirmation button[type="button"] {
+  background: var(--text-primary, CanvasText);
+  color: var(--main-surface-primary, Canvas);
+}

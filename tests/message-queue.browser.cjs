@@ -152,6 +152,20 @@ async function fixture({ active = false, voice = false, editable = true, stored 
   return page;
 }
 
+test('PR request sends from an empty composer in a saved chat', async () => {
+  const p = await fixture();
+  try {
+    await p.waitForFunction(() => window.__ghrcMessageQueue.getPrComposerDraft()?.text === '');
+    assert.equal(await p.evaluate(() => {
+      const queue = window.__ghrcMessageQueue;
+      return queue.sendPrComposerPrompt(queue.getPrComposerDraft(), 'Use this conversation as my PR request.');
+    }), true);
+    assert.deepEqual(await p.evaluate(() => window.sent), ['Use this conversation as my PR request.']);
+  } finally {
+    await p.close();
+  }
+});
+
 test('queue height tracks the viewport and scrolling preserves editors', async () => {
   const queued = Array.from({ length: 14 }, (_, index) => ({
     id: `viewport-item-${index}`,
