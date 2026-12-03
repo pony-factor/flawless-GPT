@@ -21,13 +21,14 @@ for (const legacyDialog of [false, true]) {
     try {
       await page.route("https://chatgpt.com/**", route => route.fulfill({
         contentType: "text/html",
-        body: '<header><button>Share</button></header><textarea>PR test draft</textarea><div><button id="send">Send</button></div>',
+        body: `<header><button>Share</button></header><textarea>${legacyDialog ? "PR test draft" : ""}</textarea><div><button id="send">Send</button></div>`,
       }));
       await page.goto(`https://chatgpt.com/c/${chatId}`);
       await page.evaluate(({ legacyDialog, shareUrl }) => {
         window.shareClicks = 0;
         window.sent = [];
-        let clipboard = "Unrelated clipboard text";
+        // One-click Share reports a successful copy even when retrying with the same link.
+        let clipboard = legacyDialog ? "Unrelated clipboard text" : shareUrl;
         Object.defineProperty(navigator, "clipboard", { value: { readText: async () => clipboard } });
         const composer = document.querySelector("textarea");
         window.__ghrcExtensionContext = { active: () => true, onStop() {}, handleError(error) { throw error; } };
@@ -67,10 +68,11 @@ for (const legacyDialog of [false, true]) {
         assert.equal(await page.evaluate(() => window.sent.length), 0);
         await page.getByRole("button", { name: "Copy link" }).click();
       }
-      await page.waitForFunction(() => window.sent.length === 1);
+      await page.waitForFunction(() => window.sent.length === 1, null, { timeout: 3000 });
       const { shareClicks, sent } = await page.evaluate(() => ({ shareClicks, sent }));
       assert.equal(shareClicks, 1);
-      assert.equal(sent[0][0], "PR test draft");
+      assert.equal(sent[0][0], legacyDialog ? "PR test draft" : "");
+      if (!legacyDialog) assert.match(sent[0][1], /^Use this conversation as my PR request\./);
       assert.ok(sent[0][1].includes(`[Web](${shareUrl})`));
     } finally {
       await page.close();
