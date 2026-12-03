@@ -91,13 +91,17 @@
     setEnabled(changes[key].newValue);
   }
 
-  if (!context?.active()) return;
+  if (!context?.active() || !globalThis.chrome?.storage?.onChanged) return;
   chrome.storage.onChanged.addListener(onStorageChanged);
   document.addEventListener("turbo:render", schedule);
   context.onStop(() => {
     setEnabled(false);
-    chrome.storage.onChanged.removeListener(onStorageChanged);
     document.removeEventListener("turbo:render", schedule);
+    try {
+      globalThis.chrome?.storage?.onChanged?.removeListener(onStorageChanged);
+    } catch {
+      // An invalidated extension context may also throw on listener removal.
+    }
   });
 
   void context.run(async () => {
