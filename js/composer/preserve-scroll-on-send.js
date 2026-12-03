@@ -8,6 +8,8 @@
     'button[aria-label*="submit" i]',
   ].join(",");
   const MESSAGE_SELECTOR = '[data-testid^="conversation-turn-"], [data-message-author-role], [data-content-search-unit-key]';
+  const MESSAGE_ID_ATTRIBUTES = ["data-message-id", "data-content-search-unit-key", "data-testid"];
+  const READING_BLOCK_SELECTOR = "p, li, pre, h1, h2, h3";
   const COMPOSER_SELECTOR = '#prompt-textarea, [contenteditable="true"]';
   const SIDEBAR_LABELS = /^(?:open|close|expand|collapse|show|hide) sidebar$/i;
   const SIDEBAR_SCROLL_SELECTOR = 'aside, nav, [role="navigation"], [data-testid*="sidebar" i], [data-testid*="history" i], #sidebar';
@@ -39,11 +41,16 @@
 
   function scrollableAncestor(node) {
     let element = node instanceof Element ? node : node?.parentElement;
+    let fallback = null;
     while (element) {
-      if (isScrollableElement(element)) return element;
+      if (isScrollableElement(element)) {
+        if (element.scrollHeight > element.clientHeight) return element;
+        // A horizontal overflow wrapper can compute to overflow-y: auto.
+        fallback ??= element;
+      }
       element = element.parentElement;
     }
-    return null;
+    return fallback;
   }
 
   function findConversationScrollContainer() {
@@ -158,11 +165,16 @@
     const viewport = containerViewport(container);
     const messages = [...container.querySelectorAll(MESSAGE_SELECTOR)];
     for (const message of messages) {
-      const blocks = [...message.querySelectorAll("p, li, pre, h1, h2, h3")];
+      const blocks = [...message.querySelectorAll(READING_BLOCK_SELECTOR)];
       for (const element of [...blocks, message]) {
         const rect = element.getBoundingClientRect();
         if (rect.height && rect.bottom > viewport.top && rect.top < viewport.bottom) {
-          return { element, top: anchorTop(element, container) };
+          const owner = element.closest('[data-message-id], [data-content-search-unit-key], [data-testid^="conversation-turn-"]');
+          const attribute = owner && MESSAGE_ID_ATTRIBUTES.find(name => owner.hasAttribute(name));
+          const selector = attribute && `[${attribute}="${CSS.escape(owner.getAttribute(attribute))}"]`;
+          const blockIndex = owner && element !== owner
+            ? Array.from(owner.querySelectorAll(READING_BLOCK_SELECTOR)).indexOf(element) : -1;
+          return { element, top: anchorTop(element, container), selector, blockIndex };
         }
       }
     }
@@ -185,6 +197,12 @@
     if (guard.acceptingInput) { rememberPosition(container); return; }
 
     const anchor = guard.anchor;
+    if (anchor?.selector && !container.contains(anchor.element)) {
+      const owner = container.querySelector(anchor.selector);
+      const replacement = anchor.blockIndex < 0
+        ? owner : owner?.querySelectorAll(READING_BLOCK_SELECTOR)[anchor.blockIndex];
+      if (replacement?.tagName === anchor.element.tagName) anchor.element = replacement;
+    }
     // Reverse-flex threads use negative offsets relative to the bottom. Keep
     // visible text at the same screen position as streaming adds content.
     const hasAnchor = anchor?.element.isConnected && container.contains(anchor.element);

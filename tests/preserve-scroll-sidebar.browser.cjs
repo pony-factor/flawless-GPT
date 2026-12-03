@@ -99,6 +99,48 @@ test('response resizes preserve the reading position without scrolling during re
   await page.close();
 });
 
+test('sending a follow-up guards the scrolling ancestor of a non-scrolling conversation wrapper', async () => {
+  const { page, errors } = await fixture(true);
+  const scroller = page.locator('#conversation-scroller');
+  await scroller.evaluate(el => {
+    const wrapper = document.createElement('div');
+    wrapper.setAttribute('aria-label', 'Conversation');
+    wrapper.style.overflowX = 'auto';
+    wrapper.append(...el.children);
+    el.append(wrapper);
+    el.scrollTop = 400;
+    document.querySelector('[data-testid="send-button"]').onclick = () => { el.scrollTop = el.scrollHeight; };
+  });
+  await page.locator('[data-testid="send-button"]').click();
+  await page.waitForFunction(() => document.querySelector('#conversation-scroller').scrollTop === 400,
+    null, { timeout: 2000 });
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test('a streaming follow-up keeps the visible paragraph when ChatGPT remounts the conversation', async () => {
+  const { page, errors } = await fixture(true);
+  const paragraph = page.locator('[data-testid="conversation-turn-4"] p');
+  await page.locator('#conversation-scroller').evaluate(el => {
+    for (const article of el.children) article.innerHTML = '<p>Visible reply text</p>';
+    el.scrollTop = 400;
+    document.querySelector('[data-testid="send-button"]').onclick = () => {
+      const replacement = el.cloneNode(true);
+      replacement.firstElementChild.style.height = '220px';
+      el.replaceWith(replacement);
+      replacement.scrollTop = replacement.scrollHeight;
+    };
+  });
+  const before = await paragraph.evaluate(el => el.getBoundingClientRect().top);
+  await page.locator('[data-testid="send-button"]').click();
+  await page.waitForFunction(top => {
+    const anchor = document.querySelector('[data-testid="conversation-turn-4"] p');
+    return Math.abs(anchor.getBoundingClientRect().top - top) < 1;
+  }, before, { timeout: 2000 });
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
 for (const withConversation of [false, true]) {
   test(`chat history scrolls with ${withConversation ? 'active conversation guard' : 'empty chat fallback'}`, async () => {
     const { page, errors } = await fixture(withConversation);
