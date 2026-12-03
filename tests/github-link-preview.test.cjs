@@ -2,13 +2,19 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-function fixture(fetchGitHub, tokens = [], graphqlFetch = null) {
+function fixture(fetchGitHub, tokens = [], graphqlFetch = null, stored = {}, now = Date.now) {
   let listener;
   const context = vm.createContext({
-    URL, atob, TextDecoder, TokenVault: { loadTokens: async () => tokens }, fetchGitHub,
+    URL, atob, TextDecoder, Date: { now }, TokenVault: { loadTokens: async () => tokens }, fetchGitHub,
     fetch: graphqlFetch,
     githubHeaders: token => ({ Authorization: 'Bearer ' + token }),
-    chrome: { runtime: { id: 'extension', onMessage: { addListener(fn) { listener = fn; } } } },
+    chrome: {
+      runtime: { id: 'extension', onMessage: { addListener(fn) { listener = fn; } } },
+      storage: { local: {
+        get: async defaults => structuredClone({ ...defaults, ...stored }),
+        set: async values => Object.assign(stored, structuredClone(values)),
+      } },
+    },
   });
   vm.runInContext(fs.readFileSync(require.resolve('../js/links/github-link-preview.js'), 'utf8'), context);
   return { context, listener };
@@ -74,6 +80,41 @@ test('settings can request just an issue title without loading preview details',
   assert.equal(result.title, 'Keep the conversation in place');
   assert.deepEqual(requests, ['https://api.github.com/repos/owner/repo/issues/42']);
   await assert.rejects(f.context.loadGitHubLinkPreview('https://github.com/owner/repo/pull/42', true), /Expected a GitHub issue/);
+});
+
+test('issue titles are shared across concurrent callers and survive a worker restart', async () => {
+  const stored = {};
+  let now = 1000;
+  let requests = 0;
+  const worker = () => fixture(async () => ({ title: `GitHub title ${++requests}` }), [], null, stored, () => now);
+  const url = 'https://github.com/owner/repo/issues/42';
+  const first = worker().context;
+  const titles = await Promise.all([
+    first.loadCachedGitHubIssueTitle(url),
+    first.loadCachedGitHubIssueTitle('https://github.com/Owner/Repo/issues/42?ignored=true'),
+  ]);
+  assert.deepEqual(titles.map(result => result.title), ['GitHub title 1', 'GitHub title 1']);
+  const restarted = worker().context;
+  assert.equal((await restarted.loadCachedGitHubIssueTitle(url)).title, 'GitHub title 1');
+  assert.equal(requests, 1);
+  now += 24 * 60 * 60 * 1000;
+  assert.equal((await restarted.loadCachedGitHubIssueTitle(url)).title, 'GitHub title 2');
+});
+
+test('unavailable issue titles are retried after a short pause across reloads', async () => {
+  const stored = {};
+  let now = 1000;
+  let requests = 0;
+  const worker = () => fixture(async () => {
+    if (++requests === 1) throw new Error('Unavailable');
+    return { title: 'Available again' };
+  }, [], null, stored, () => now).context;
+  const url = 'https://github.com/owner/repo/issues/42';
+  assert.equal((await worker().loadCachedGitHubIssueTitle(url)).title, '');
+  assert.equal((await worker().loadCachedGitHubIssueTitle(url)).title, '');
+  assert.equal(requests, 1);
+  now += 5 * 60 * 1000;
+  assert.equal((await worker().loadCachedGitHubIssueTitle(url)).title, 'Available again');
 });
 
 
