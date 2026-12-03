@@ -26,12 +26,26 @@
       const key = issue.url.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
-      result.push({ ...issue, label: typeof entry.label === "string" ? entry.label.trim().slice(0,120) : "" });
+      result.push({ ...issue,
+        label: typeof entry.label === "string" ? entry.label.trim().slice(0,120) : "",
+        title: typeof entry.title === "string" ? entry.title.trim() : "",
+      });
       if (result.length === MAX_ISSUES) break;
     }
     return result;
   }
-  const api = Object.freeze({ MAX_ISSUES, parseIssueUrl, normalizePinnedIssues });
+  function displayTitle(issue) {
+    return issue.label || issue.title || `${issue.repository} #${issue.number}`;
+  }
+  async function fetchTitle(url) {
+    try {
+      const response = await chrome.runtime.sendMessage({ type: "load-github-issue-title", url });
+      return response?.ok && typeof response.title === "string" ? response.title.trim() : "";
+    } catch {
+      return "";
+    }
+  }
+  const api = Object.freeze({ MAX_ISSUES, parseIssueUrl, normalizePinnedIssues, displayTitle, fetchTitle });
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else globalThis.__ghrcPinnedIssues = api;
 })();

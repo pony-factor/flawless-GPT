@@ -63,8 +63,9 @@ function githubPreviewPath(parts) {
   return parts.map(encodeURIComponent).join("/");
 }
 
-async function loadGitHubLinkPreview(value) {
+async function loadGitHubLinkPreview(value, titleOnly = false) {
   const route = githubPreviewRoute(value);
+  if (titleOnly && route.kind !== "issues") throw new Error("Expected a GitHub issue URL.");
   const tokens = await TokenVault.loadTokens({ refresh: true });
   // Credentials stay in this worker and are only sent to the fixed GitHub API origin.
   async function request(endpoint) {
@@ -202,6 +203,10 @@ async function loadGitHubLinkPreview(value) {
   }
 
   const data = await request(route.endpoint);
+  if (titleOnly) {
+    if (data.pull_request || typeof data.title !== "string") throw new Error("Issue title unavailable.");
+    return { ok: true, title: data.title };
+  }
   if (route.kind === "commit") {
     result.title = data.commit.message.split("\n")[0];
     result.body = data.commit.message.split("\n").slice(1).join("\n").trim();
@@ -298,12 +303,15 @@ async function loadGitHubLinkPreview(value) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type !== "load-github-link-preview") return false;
-  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith("https://chatgpt.com/")) {
+  const titleOnly = message?.type === "load-github-issue-title";
+  if (!titleOnly && message?.type !== "load-github-link-preview") return false;
+  const fromSettings = titleOnly && ["options.html", "popup.html"].some(page =>
+    sender.url?.split(/[?#]/, 1)[0] === `chrome-extension://${chrome.runtime.id}/${page}`);
+  if (sender.id !== chrome.runtime.id || (!fromSettings && !sender.url?.startsWith("https://chatgpt.com/"))) {
     sendResponse({ ok: false, error: "GitHub previews are only available from ChatGPT." });
     return false;
   }
-  loadGitHubLinkPreview(message.url)
+  loadGitHubLinkPreview(message.url, titleOnly)
     .then(sendResponse)
     .catch(error => sendResponse({ ok: false, error: error.message }));
   return true;

@@ -59,6 +59,23 @@ test('message listener rejects callers outside the ChatGPT content script', () =
   assert.equal(response.ok, false);
 });
 
+test('settings can request just an issue title without loading preview details', async () => {
+  const requests = [];
+  const f = fixture(async url => {
+    requests.push(url);
+    return { title: 'Keep the conversation in place', body: 'Fixture body' };
+  });
+  const result = await new Promise(resolve => {
+    const accepted = f.listener({ type: 'load-github-issue-title', url: 'https://github.com/owner/repo/issues/42' },
+      { id: 'extension', url: 'chrome-extension://extension/options.html#dashboard' }, resolve);
+    assert.equal(accepted, true);
+  });
+  assert.deepEqual(Object.keys(result).sort(), ['ok', 'title']);
+  assert.equal(result.title, 'Keep the conversation in place');
+  assert.deepEqual(requests, ['https://api.github.com/repos/owner/repo/issues/42']);
+  await assert.rejects(f.context.loadGitHubLinkPreview('https://github.com/owner/repo/pull/42', true), /Expected a GitHub issue/);
+});
+
 
 test('previews source files and navigable directories through the Contents API', async () => {
   const f = fixture(async url => {

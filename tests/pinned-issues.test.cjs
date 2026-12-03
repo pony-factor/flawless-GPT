@@ -2,6 +2,7 @@ const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const path=require("node:path");
+const {JSDOM}=require("jsdom");
 const {MAX_ISSUES,parseIssueUrl,normalizePinnedIssues}=require("../js/dashboard/pinned-issues-model.js");
 test("GitHub issue URLs are canonicalized",()=>{
   assert.deepEqual(parseIssueUrl("https://github.com/pony-factor/flawless-GPT/issues/12?x=y#c"),
@@ -34,4 +35,39 @@ test("settings panels and content scripts load pinned issues before Highlights",
   const scripts=manifest.content_scripts.find(x=>x.js.includes("js/dashboard/highlighted-pages.js")).js;
   assert.ok(scripts.indexOf("js/dashboard/pinned-issues-model.js")<scripts.indexOf("js/dashboard/pinned-issues.js"));
   assert.ok(scripts.indexOf("js/dashboard/pinned-issues.js")<scripts.indexOf("js/dashboard/highlighted-pages.js"));
+});
+
+test("pinning an issue saves its GitHub title and preserves an explicit label",async()=>{
+  const read=file=>fs.readFileSync(path.join(__dirname,"..",file),"utf8");
+  const dom=new JSDOM(read("options.html"),{runScripts:"outside-only"});
+  const {window}=dom;
+  const writes=[], requests=[];
+  window.chrome={
+    storage:{local:{get:async defaults=>defaults,set:async value=>writes.push(value)},onChanged:{addListener(){}}},
+    runtime:{sendMessage:async message=>{
+      requests.push(message);
+      return {ok:true,title:"Keep the conversation in place"};
+    }},
+  };
+  try {
+    window.eval(read("js/dashboard/pinned-issues-model.js"));
+    window.eval(read("js/settings/pinned-issues-options.js"));
+    await new Promise(setImmediate);
+    const url=window.document.getElementById("pinned-issue-url");
+    const label=window.document.getElementById("pinned-issue-label");
+    const pin=window.document.getElementById("add-pinned-issue");
+    url.value="https://github.com/owner/repo/issues/42";
+    pin.click();
+    await new Promise(setImmediate);
+    assert.equal(writes.at(-1).pinnedIssues[0].title,"Keep the conversation in place");
+    assert.equal(window.document.querySelector(".pinned-issue-name").textContent,"Keep the conversation in place");
+    url.value="https://github.com/owner/repo/issues/43";
+    label.value="Custom label";
+    pin.click();
+    await new Promise(setImmediate);
+    assert.equal(writes.at(-1).pinnedIssues[1].label,"Custom label");
+    assert.equal(requests.length,1);
+  } finally {
+    window.close();
+  }
 });

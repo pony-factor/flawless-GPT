@@ -149,7 +149,7 @@
     if (
       !(link instanceof HTMLAnchorElement)
       || link.hasAttribute("download")
-      || link.closest("#github-repositories-for-chatgpt, #ghrc-highlighted-pages, #ghrc-link-preview, .ghrc-link-actions")
+      || link.closest("#github-repositories-for-chatgpt, #ghrc-pinned-issues, #ghrc-highlighted-pages, #ghrc-link-preview, .ghrc-link-actions")
     ) return null;
 
     let url;
