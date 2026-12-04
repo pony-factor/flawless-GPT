@@ -7,10 +7,11 @@ const os = require('node:os');
 const http = require('node:http');
 const { chromium } = require('playwright');
 
-for (const [shell, frame, centeredGrid] of [
+for (const [shell, frame, centeredGrid, pane = 'data-app-shell-main-content-layout'] of [
   ['thread divider', 'data-app-shell-thread-edge-divider'],
   ['main content container', 'class="@container/app-shell-main-content"'],
   ['homepage grid', 'class="@container/app-shell-main-content"', true],
+  ['main pane', 'class="@container/app-shell-main-content"', false, 'data-app-shell-main-pane'],
 ]) test(`compact composer stays inside the ${shell} scroll boundary`, async () => {
   const browser = await chromium.launch({
     executablePath: process.env.BROWSER_EXECUTABLE || '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
@@ -37,7 +38,7 @@ for (const [shell, frame, centeredGrid] of [
         .centered-grid { display: grid; height: 700px; grid-template-rows: 1fr auto 1fr }
         form { height: 52px; background: #303030; color: white }
       </style>
-      <main><div data-app-shell-main-content-layout><div ${frame}><div class="frame"><div role="presentation">
+      <main><div ${pane}><div ${frame}><div class="frame"><div role="presentation">
         <div class="group/home-composer-layout"><div class="${shell === 'thread divider' ? '' : 'sm:'}home-composer-centered${centeredGrid ? ' centered-grid' : ''}">
           ${centeredGrid ? '<div></div><div>' : ''}
           <form><div contenteditable="true">Dash</div><button>Send</button></form>

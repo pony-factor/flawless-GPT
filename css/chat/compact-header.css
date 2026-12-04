@@ -14,7 +14,7 @@ html[data-ghrc-new-chat][data-ghrc-compact-header] main {
 /* The frame can redeclare the toolbar inset instead of inheriting it from the layout. */
 html[data-ghrc-new-chat][data-ghrc-compact-header]:not([data-ghrc-show-model-controls])
   :is([data-app-shell-main-content-layout], [data-app-shell-thread-edge-divider],
-    [data-app-shell-main-content-layout] > [class~="@container/app-shell-main-content"]) {
+    :is([data-app-shell-main-content-layout], [data-app-shell-main-pane]) > [class~="@container/app-shell-main-content"]) {
   --app-shell-main-content-frame-top-offset: 0px !important;
 }
 
