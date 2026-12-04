@@ -109,3 +109,27 @@ test('three verified jobs in one conversation require a fresh worker chat', () =
   assert.equal(shouldRotate(tasks, { ...worker, phase: 'awaiting-merge' }), false);
   assert.equal(shouldRotate(tasks, { ...worker, url: 'https://chatgpt.com/c/new' }), false);
 });
+
+test('Project URLs are validated and conversations remain within the intended Project', () => {
+  const { HOME, projectURL, isFreshURL, sameFreshURL, matchesConversation, chatURL } = require('../js/dispatcher/core.js');
+  const id = 'g-p-' + 'a'.repeat(32);
+  const home = HOME + 'g/' + id + '-my-project/project';
+  const renamed = HOME + 'g/' + id + '-renamed/project';
+  const conversation = HOME + 'g/' + id + '/c/thread-1';
+  assert.equal(projectURL(home + '/'), home);
+  assert.equal(isFreshURL(home), true);
+  assert.equal(isFreshURL(conversation), false);
+  assert.equal(sameFreshURL(home, renamed), true);
+  assert.equal(sameFreshURL(home, HOME), false);
+  assert.equal(chatURL(conversation), conversation);
+  assert.equal(matchesConversation(conversation, home), true);
+  assert.equal(matchesConversation(HOME + 'c/thread-1', home), false);
+  assert.equal(matchesConversation(HOME + 'g/g-p-' + 'b'.repeat(32) + '/c/thread-1', home), false);
+  for (const bad of [conversation, HOME, home + '?temporary-chat=true', home.replace('chatgpt.com', 'evil.example'), HOME + 'g/g-abc/project']) {
+    assert.equal(projectURL(bad), null);
+  }
+  const now = Date.now();
+  const fresh = { url: home, fresh: true, known: true, composerReady: true, active: false, queueLength: 0, submissionPending: false, signature: 'fresh', stableSince: now - 2000, observedAt: now };
+  assert.equal(validSnapshot(fresh, now, true), true);
+  assert.equal(validSnapshot(fresh, now, false), false);
+});

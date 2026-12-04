@@ -61,6 +61,7 @@ searchShortcutResetButton.addEventListener("click", () => {
 const enableCustomRepositorySearchInput = document.getElementById("enable-custom-repository-search");
 const showRepositoryTotalInput = document.getElementById("show-repository-total");
 const showBulkMergeButtonInput = document.getElementById("show-bulk-merge-button");
+const chatDispatcherProjectInput = document.getElementById("chat-dispatcher-project-url");
 const showWootenLinkSearchInput = document.getElementById("show-wooten-link-search");
 const showYoutubeSearchInput = document.getElementById("show-youtube-search");
 const pinnedRepositoryList = document.getElementById("pinned-repositories");
@@ -446,6 +447,7 @@ async function loadSettings() {
     enableCustomRepositorySearch: false,
     showRepositoryTotal: true,
     showBulkMergeButton: true,
+    chatDispatcherProjectUrl: "",
     showWootenLinkSearch: false,
     showYoutubeSearch: true,
     pinnedRepositories: [],
@@ -525,6 +527,7 @@ async function loadSettings() {
   enableCustomRepositorySearchInput.checked = Boolean(settings.enableCustomRepositorySearch);
   showRepositoryTotalInput.checked = Boolean(settings.showRepositoryTotal);
   showBulkMergeButtonInput.checked = settings.showBulkMergeButton !== false;
+  chatDispatcherProjectInput.value = settings.chatDispatcherProjectUrl || "";
   showWootenLinkSearchInput.checked = Boolean(settings.showWootenLinkSearch);
   showYoutubeSearchInput.checked = settings.showYoutubeSearch !== false;
   hideDictationButtonInput.checked = Boolean(settings.hideDictationButton);
@@ -618,6 +621,12 @@ tokenList.addEventListener("input", () => {
 
 async function saveSettings() {
   if (globalThis.__ghrcSettingsContext?.active() === false) return;
+  const enteredProject = chatDispatcherProjectInput.value.trim();
+  const dispatcherProject = enteredProject ? globalThis.__ghrcDispatcherCore.projectURL(enteredProject) : "";
+  if (enteredProject && !dispatcherProject) {
+    showStatus("Enter a ChatGPT Project URL ending in /project, or leave it blank.", "error");
+    return;
+  }
   const enteredOwnerOrder = githubAccountOrderFromList();
   const hiddenOwners = hiddenOwnersFromList();
   const ownerGroupsPerPage = normalizedOwnerGroupsPerPage(ownerGroupsPerPageInput.value);
@@ -653,6 +662,7 @@ async function saveSettings() {
       enableCustomRepositorySearch: enableCustomRepositorySearchInput.checked,
       showRepositoryTotal: showRepositoryTotalInput.checked,
       showBulkMergeButton: showBulkMergeButtonInput.checked,
+      chatDispatcherProjectUrl: dispatcherProject,
       showWootenLinkSearch: showWootenLinkSearchInput.checked,
       showYoutubeSearch: showYoutubeSearchInput.checked,
       pinnedRepositories: pinnedRepositoriesFromList(),

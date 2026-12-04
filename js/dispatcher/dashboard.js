@@ -44,6 +44,10 @@ function render() {
     $('session-list').append(link);
   }
   if (!sessions.some(session => session.id !== sessionId)) $('session-list').append(el('span', 'No other dispatcher sessions yet.'));
+  const destination = $('project-destination');
+  if (destination) destination.textContent = state.workers.length
+    ? state.projectUrl ? 'Project pool: ' + state.projectUrl.split('/')[4] : 'Ordinary ChatGPT pool'
+    : 'New pools use your Flawless Project setting.';
   $('run-status').textContent = state.paused ? 'Paused' : 'Running';
   $('run-status').classList.toggle('live', !state.paused);
   const repository = state.repository || '';

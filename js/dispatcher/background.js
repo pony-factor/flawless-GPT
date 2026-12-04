@@ -1,8 +1,17 @@
 (() => {
 "use strict";
-const { POOL_SIZE, CHAT_URL, REPOSITORY, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, scopedPrompt, mergeReminder, canAssign, shouldRotate } = globalThis.__ghrcDispatcherCore;
+const { POOL_SIZE, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, REPOSITORY, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, scopedPrompt, mergeReminder, canAssign, shouldRotate } = globalThis.__ghrcDispatcherCore;
 
-const temporaryChat = url => /^https:\/\/chatgpt\.com\/c\/local-chatgpt(?:%3a|:)[A-Za-z0-9-]+(?:[?#].*)?$/i.test(url || '');
+const temporaryChat = url => /^https:\/\/chatgpt\.com\/(?:g\/g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?\/)?c\/local-chatgpt(?:%3a|:)[A-Za-z0-9-]+(?:[?#].*)?$/i.test(url || '');
+const workerHome = state => state.projectUrl || HOME;
+async function configuredHome() {
+  const { chatDispatcherProjectUrl } = await chrome.storage.local.get(['chatDispatcherProjectUrl']);
+  const value = String(chatDispatcherProjectUrl || '').trim();
+  if (!value) return HOME;
+  const url = projectURL(value);
+  if (!url) throw Error('Invalid Chat Dispatcher Project URL. Correct it in Flawless settings before starting.');
+  return url;
+}
 const REGISTRY_KEY = 'chatDispatcherSessionIds';
 const SESSION_ID = /^(?:legacy|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i;
 const stateKey = id => id === 'legacy' ? 'chatDispatcherState' : `chatDispatcherState:${id}`;
@@ -62,7 +71,7 @@ async function listSessions() {
 
 async function snapshot(tabId, allowFresh = false) {
   const tab = await chrome.tabs.get(tabId);
-  if (!CHAT_URL.test(tab.url || '') && !temporaryChat(tab.url) && !(allowFresh && tab.url === 'https://chatgpt.com/')) throw Error('The bound tab left its ChatGPT conversation. Rebind it explicitly.');
+  if (!CHAT_URL.test(tab.url || '') && !temporaryChat(tab.url) && !(allowFresh && isFreshURL(tab.url))) throw Error('The bound tab left its ChatGPT conversation. Rebind it explicitly.');
   let result;
   try { result = await chrome.tabs.sendMessage(tabId, { type: 'ghrc-chat-dispatcher:snapshot' }); }
   catch {
@@ -88,7 +97,10 @@ function draftBlocksDispatch(state, observed) {
 async function sendToWorker(state, worker, task, prompt) {
   const observed = await snapshot(worker.tabId, worker.fresh === true);
   if (!validSnapshot(observed, Date.now(), worker.fresh === true) || draftBlocksDispatch(state, observed)) return false;
-  if (worker.url !== observed.url) throw Error('Worker conversation changed.');
+  if (worker.url !== observed.url) {
+    if (!worker.fresh || !sameFreshURL(observed.url, worker.url)) throw Error('Worker conversation changed.');
+    worker.url = observed.url;
+  }
   const nonce = crypto.randomUUID();
   // Persist the reservation before any UI mutation. A service-worker restart
   // leaves this slot blocked for review instead of replaying an uncertain send.
@@ -162,8 +174,13 @@ async function finishRotation(state, worker) {
     return false;
   }
   const replacement = await chrome.tabs.get(rotation.newTabId);
-  if (replacement.url && !/^https:\/\/chatgpt\.com\/(?:[?#].*)?$/.test(replacement.url)) {
-    throw Error('Replacement tab left the new-chat page. Original chat was not closed.');
+  if (!replacement.url || replacement.pendingUrl) {
+    worker.activity = 'Waiting for the replacement destination to load';
+    await save(state);
+    return false;
+  }
+  if (!sameFreshURL(replacement.url, workerHome(state))) {
+    throw Error('Replacement tab left the configured new-chat destination. Original chat was not closed.');
   }
   const original = await chrome.tabs.get(rotation.previousTabId).catch(() => null);
   if (original) {
@@ -179,7 +196,7 @@ async function finishRotation(state, worker) {
     await chrome.tabs.remove(rotation.previousTabId);
   }
   Object.assign(worker, {
-    tabId: rotation.newTabId, url: 'https://chatgpt.com/', title: 'New chat',
+    tabId: rotation.newTabId, url: replacement.url, title: 'New chat',
     fresh: true, phase: 'ready', taskId: null, reminderSent: false,
     pendingTaskIds: [], verifiedTaskIds: [], activity: 'Fresh chat ready', error: '',
   });
@@ -198,7 +215,7 @@ async function rotateWorker(state, worker) {
   worker.rotation = { previousTabId: worker.tabId, previousUrl: worker.url };
   await save(state);
   try {
-    const replacement = await chrome.tabs.create({ url: 'https://chatgpt.com/', active: false });
+    const replacement = await chrome.tabs.create({ url: workerHome(state), active: false });
     worker.rotation.newTabId = replacement.id;
     await save(state);
   } catch (error) {
@@ -238,7 +255,7 @@ async function tick(id = 'legacy') {
       // Recovery observes exact task merge proof only; it never retries a send.
       try {
         const tab = await chrome.tabs.get(worker.tabId);
-        if (CHAT_URL.test(tab.url || '')) {
+        if (CHAT_URL.test(tab.url || '') && (!worker.fresh || matchesConversation(tab.url, worker.url))) {
           await chrome.scripting.executeScript({ target: { tabId: worker.tabId }, files: ['js/composer/chat-dispatcher.js'] });
           const proofSnapshot = await snapshot(worker.tabId);
           for (const proof of parseConfirmations(proofSnapshot.confirmationText || proofSnapshot.reply, state.repository, worker.reservation.taskId)) {
@@ -267,14 +284,15 @@ async function tick(id = 'legacy') {
     try {
       if (worker.phase === 'identifying') {
         const tab = await chrome.tabs.get(worker.tabId);
-        if (tab.url === 'https://chatgpt.com/') continue;
+        if (sameFreshURL(tab.url, worker.url)) continue;
         if (!CHAT_URL.test(tab.url || '') && !temporaryChat(tab.url)) {
-          if (tab.pendingUrl || /^https:\/\/chatgpt\.com\/(?:[?#].*)?$/.test(tab.url || '') || /^https:\/\/chatgpt\.com\/c\/local-chatgpt(?:%3A|:)[A-Za-z0-9-]+(?:[?#].*)?$/i.test(tab.url || '')) { worker.activity = 'Waiting for new-chat navigation'; await save(state); continue; }
+          if (tab.pendingUrl || temporaryChat(tab.url)) { worker.activity = 'Waiting for new-chat navigation'; await save(state); continue; }
           throw Error(`New chat left ChatGPT before its task receipt: ${tab.url || 'URL unavailable'}`);
         }
         await chrome.scripting.executeScript({ target: { tabId: worker.tabId }, files: ['js/composer/chat-dispatcher.js'] });
         const receipt = await snapshot(worker.tabId);
         if (!CHAT_URL.test(receipt.url || '')) { worker.activity = 'Waiting for the permanent conversation URL'; await save(state); continue; }
+        if (!matchesConversation(receipt.url, worker.url)) throw Error('New conversation is outside the expected Project or ordinary chat destination. Review the slot.');
         if (!(receipt.confirmationText || receipt.reply || '').includes(`DISPATCH_RECEIVED ${worker.dispatchNonce}`)) {
           worker.activity = 'Waiting for the unique task receipt'; await save(state); continue;
         }
@@ -290,7 +308,10 @@ async function tick(id = 'legacy') {
         await chrome.scripting.executeScript({ target: { tabId: worker.tabId }, files: ['js/composer/chat-dispatcher.js'] });
       }
       const observed = await snapshot(worker.tabId, worker.fresh === true);
-      if (observed.url !== worker.url) throw Error('Worker URL changed; automatic reassignment is disabled.');
+      if (observed.url !== worker.url) {
+        if (!worker.fresh || !sameFreshURL(observed.url, worker.url)) throw Error('Worker URL changed; automatic reassignment is disabled.');
+        worker.url = observed.url;
+      }
       worker.lastSeen = Date.now();
       worker.error = '';
       if (!validSnapshot(observed, Date.now(), worker.fresh === true)) {
@@ -375,7 +396,7 @@ async function command(message, id = 'legacy') {
     return { ok: true };
   }
   if (message.type === 'tabs') {
-    const tabs = await chrome.tabs.query({ url: 'https://chatgpt.com/c/*' });
+    const tabs = (await chrome.tabs.query({ url: ['https://chatgpt.com/c/*', 'https://chatgpt.com/g/g-p-*/c/*'] })).filter(tab => CHAT_URL.test(tab.url || ''));
     return { ok: true, tabs: tabs.map(({ id, windowId, title, url }) => ({ id, windowId, title, url })) };
   }
   if (message.type === 'import') {
@@ -420,6 +441,8 @@ async function command(message, id = 'legacy') {
       if (task) { task.status = 'running'; task.chatUrl = tab.url; }
     }
     state.workers = workers;
+    const firstProject = projectId(workers[0].url);
+    state.projectUrl = firstProject && workers.every(worker => matchesConversation(worker.url, workers[0].url)) ? HOME + 'g/' + firstProject + '/project' : '';
     log(state, 'Adopted ten existing chats. No prompts were sent.');
     await save(state);
     return { ok: true };
@@ -431,13 +454,15 @@ async function command(message, id = 'legacy') {
     if (!state.tasks.some(task => task.status === 'pending') && !state.workers.length) throw Error('Import checklist tasks first.');
     await githubRead(state.repository);
     if (!state.workers.length) {
+      const home = await configuredHome();
+      state.projectUrl = home === HOME ? '' : home;
       // Persist each opening reservation before creating a tab. A crash never replays it.
       state.workers = Array.from({ length: POOL_SIZE }, (_, i) => ({ slot: i + 1, phase: 'opening', fresh: true }));
       await save(state);
       for (const worker of state.workers) {
         if (message.pauseEpoch !== undefined && message.pauseEpoch !== (pauseEpoch.get(id) || 0)) throw Error('Start was canceled by Pause.');
-        const tab = await chrome.tabs.create({ url: 'https://chatgpt.com/', active: false });
-        Object.assign(worker, { tabId: tab.id, url: 'https://chatgpt.com/', phase: 'ready', reminderSent: false });
+        const tab = await chrome.tabs.create({ url: workerHome(state), active: false });
+        Object.assign(worker, { tabId: tab.id, url: workerHome(state), phase: 'ready', reminderSent: false });
         await save(state);
       }
       log(state, 'Created ten fresh chats. These same chats will be reused after verified merges.');
@@ -476,7 +501,7 @@ async function command(message, id = 'legacy') {
     if (message.decision === 'sent') {
       if (worker.fresh) {
         const tab = await chrome.tabs.get(worker.tabId);
-        if (!CHAT_URL.test(reviewed.url || '') || tab.url !== reviewed.url) throw Error('Review could not confirm the new conversation identity.');
+        if (!matchesConversation(reviewed.url, worker.url) || tab.url !== reviewed.url) throw Error('Review could not confirm the new conversation identity.');
         worker.url = reviewed.url; worker.fresh = false;
       }
       if (candidate) { candidate.status = 'running'; worker.taskId = candidate.id; worker.pendingTaskIds = [candidate.id]; worker.verifiedTaskIds = []; delete worker.merge; }
@@ -508,7 +533,7 @@ async function tickAll(tabId = null) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (message?.type === 'ghrc-chat-dispatcher:wake' && sender.id === chrome.runtime.id && sender.tab && CHAT_URL.test(sender.url || '')) {
+  if (message?.type === 'ghrc-chat-dispatcher:wake' && sender.id === chrome.runtime.id && sender.tab && (CHAT_URL.test(sender.url || '') || isFreshURL(sender.url))) {
     tickAll(sender.tab.id).catch(() => {});
     respond({ ok: true });
     return;
