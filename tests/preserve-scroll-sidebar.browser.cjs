@@ -141,6 +141,38 @@ test('a streaming follow-up keeps the visible paragraph when ChatGPT remounts th
   await page.close();
 });
 
+test('a Work follow-up keeps the timeline anchor across temporary turn eviction', async () => {
+  const { page, errors } = await fixture(false);
+  const scroller = page.locator('#conversation-scroller');
+  await scroller.evaluate(el => {
+    el.setAttribute('data-app-action-timeline-scroll', '');
+    el.innerHTML = `<div aria-label="Conversation">${Array.from({ length: 12 }, (_, i) =>
+      `<article data-turn-key="turn-${i}"><p>Reply ${i}</p></article>`).join('')}</div>`;
+    el.scrollTop = 400;
+    document.querySelector('[data-testid="send-button"]').onclick = () => {
+      const anchor = el.querySelector('[data-turn-key="turn-4"]');
+      const placeholder = document.createElement('article');
+      anchor.replaceWith(placeholder);
+      el.scrollTop = el.scrollHeight;
+      window.restoreTurn = () => {
+        placeholder.replaceWith(anchor.cloneNode(true));
+        el.querySelector('[data-turn-key="turn-0"]').style.height = '220px';
+      };
+    };
+  });
+  const paragraph = scroller.locator('[data-turn-key="turn-4"] p');
+  const before = await paragraph.evaluate(el => el.getBoundingClientRect().top);
+  await page.locator('[data-testid="send-button"]').click();
+  await page.waitForFunction(() => document.querySelector('#conversation-scroller').scrollTop === 400);
+  await page.evaluate(() => window.restoreTurn());
+  await page.waitForFunction(top => {
+    const anchor = document.querySelector('[data-turn-key="turn-4"] p');
+    return Math.abs(anchor.getBoundingClientRect().top - top) < 1;
+  }, before, { timeout: 2000 });
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
 for (const withConversation of [false, true]) {
   test(`chat history scrolls with ${withConversation ? 'active conversation guard' : 'empty chat fallback'}`, async () => {
     const { page, errors } = await fixture(withConversation);

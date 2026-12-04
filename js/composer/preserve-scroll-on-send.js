@@ -7,9 +7,10 @@
     'button[aria-label*="send" i]',
     'button[aria-label*="submit" i]',
   ].join(",");
-  const MESSAGE_SELECTOR = '[data-testid^="conversation-turn-"], [data-message-author-role], [data-content-search-unit-key]';
-  const MESSAGE_ID_ATTRIBUTES = ["data-message-id", "data-content-search-unit-key", "data-testid"];
-  const READING_BLOCK_SELECTOR = "p, li, pre, h1, h2, h3";
+  const MESSAGE_SELECTOR = '[data-turn-key], [data-testid^="conversation-turn-"], [data-message-author-role], [data-content-search-unit-key]';
+  const ANCHOR_OWNER_SELECTOR = '[data-message-id], [data-turn-key], [data-testid^="conversation-turn-"], [data-content-search-unit-key]:not([data-content-search-unit-key^="fallback-turn-"])';
+  const MESSAGE_ID_ATTRIBUTES = ["data-message-id", "data-turn-key", "data-testid", "data-content-search-unit-key"];
+  const READING_BLOCK_SELECTOR = "p, li, pre, tr, h1, h2, h3, h4, h5, h6";
   const COMPOSER_SELECTOR = '#prompt-textarea, [contenteditable="true"]';
   const SIDEBAR_LABELS = /^(?:open|close|expand|collapse|show|hide) sidebar$/i;
   const SIDEBAR_SCROLL_SELECTOR = 'aside, nav, [role="navigation"], [data-testid*="sidebar" i], [data-testid*="history" i], #sidebar';
@@ -58,6 +59,10 @@
     // handler bound to the main conversation, including when details opens
     // after a send has already captured the reading position.
     const conversation = document.querySelector('[aria-label="Conversation"]');
+    const timeline = conversation?.closest('[data-app-action-timeline-scroll]')
+      || conversation?.querySelector('[data-app-action-timeline-scroll]')
+      || document.querySelector('[data-app-action-timeline-scroll]');
+    if (timeline?.clientHeight && isScrollableElement(timeline)) return timeline;
     const conversationScroller = scrollableAncestor(conversation);
     if (conversationScroller) return conversationScroller;
     const turns = (conversation || document).querySelectorAll(MESSAGE_SELECTOR);
@@ -161,22 +166,31 @@
       + (container === document.scrollingElement ? 0 : window.scrollY);
   }
 
+  function renderedRect(element) {
+    // A virtualized turn can still have a connected DOM node and a reserved
+    // height while its contents have no layout box.
+    if (!element?.checkVisibility({ contentVisibilityAuto: true, visibilityProperty: true })) return null;
+    const rect = element.getBoundingClientRect();
+    return rect.height ? rect : null;
+  }
+
   function readingAnchor(container) {
     const viewport = containerViewport(container);
-    const messages = [...container.querySelectorAll(MESSAGE_SELECTOR)];
-    for (const message of messages) {
-      const blocks = [...message.querySelectorAll(READING_BLOCK_SELECTOR)];
-      for (const element of [...blocks, message]) {
-        const rect = element.getBoundingClientRect();
-        if (rect.height && rect.bottom > viewport.top && rect.top < viewport.bottom) {
-          const owner = element.closest('[data-message-id], [data-content-search-unit-key], [data-testid^="conversation-turn-"]');
-          const attribute = owner && MESSAGE_ID_ATTRIBUTES.find(name => owner.hasAttribute(name));
-          const selector = attribute && `[${attribute}="${CSS.escape(owner.getAttribute(attribute))}"]`;
-          const blockIndex = owner && element !== owner
-            ? Array.from(owner.querySelectorAll(READING_BLOCK_SELECTOR)).indexOf(element) : -1;
-          return { element, top: anchorTop(element, container), selector, blockIndex };
-        }
-      }
+    for (const message of container.querySelectorAll(MESSAGE_SELECTOR)) {
+      const rect = renderedRect(message);
+      if (!rect || rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue;
+      const block = [...message.querySelectorAll(READING_BLOCK_SELECTOR)].find(element => {
+        const rect = renderedRect(element);
+        return rect && rect.bottom > viewport.top && rect.top < viewport.bottom;
+      });
+      const element = block || message;
+      const owner = element.closest(ANCHOR_OWNER_SELECTOR);
+      const attribute = owner && MESSAGE_ID_ATTRIBUTES.find(name => owner.getAttribute(name)
+        && (name !== "data-testid" || owner.getAttribute(name).startsWith("conversation-turn-")));
+      const selector = attribute && `[${attribute}="${CSS.escape(owner.getAttribute(attribute))}"]`;
+      const blockIndex = block && owner && block !== owner
+        ? Array.from(owner.querySelectorAll(READING_BLOCK_SELECTOR)).indexOf(block) : -1;
+      return { element, top: anchorTop(element, container), selector, blockIndex };
     }
     return null;
   }
@@ -197,7 +211,7 @@
     if (guard.acceptingInput) { rememberPosition(container); return; }
 
     const anchor = guard.anchor;
-    if (anchor?.selector && !container.contains(anchor.element)) {
+    if (anchor?.selector && (!container.contains(anchor.element) || !anchor.element.closest(anchor.selector))) {
       const owner = container.querySelector(anchor.selector);
       const replacement = anchor.blockIndex < 0
         ? owner : owner?.querySelectorAll(READING_BLOCK_SELECTOR)[anchor.blockIndex];
@@ -205,7 +219,8 @@
     }
     // Reverse-flex threads use negative offsets relative to the bottom. Keep
     // visible text at the same screen position as streaming adds content.
-    const hasAnchor = anchor?.element.isConnected && container.contains(anchor.element);
+    const hasAnchor = anchor && container.contains(anchor.element)
+      && (!anchor.selector || anchor.element.closest(anchor.selector)) && renderedRect(anchor.element);
     // Rects include CSS scaling; scrollTop remains in the element's own units.
     const scale = container.currentCSSZoom
       || container.getBoundingClientRect().height / container.offsetHeight || 1;
@@ -223,7 +238,9 @@
       }
     }
     if (hasAnchor) guard.scrollTop = container.scrollTop;
-    else guard.anchor = readingAnchor(container);
+    // A different visible turn is often just a temporary result of eviction.
+    // Keep the original identity until it mounts again or the user scrolls.
+    else if (!anchor) guard.anchor = readingAnchor(container);
     if (Math.abs(container.scrollLeft - guard.scrollLeft) > 0.5) {
       container.scrollLeft = guard.scrollLeft;
     }
@@ -406,7 +423,12 @@
     }
   }, true);
   window.addEventListener("ghrc:before-composer-send", () => beginGuard(true));
-  new MutationObserver(scheduleRestore).observe(document.documentElement, { childList: true, subtree: true });
+  new MutationObserver(scheduleRestore).observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: MESSAGE_ID_ATTRIBUTES,
+  });
 
   void loadPreference();
 })();
