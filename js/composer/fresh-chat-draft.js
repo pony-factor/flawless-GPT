@@ -78,7 +78,10 @@
     if (lastAttempt?.input === input && lastAttempt.text === text) return;
     const form = input.closest('form, [data-type="unified-composer"]');
     if (!form) return;
-    if (input.querySelector('[app-mention-path], [data-prompt-link-href], img, [contenteditable="false"]')
+    // ProseMirror also marks cursor and placeholder decorations non-editable.
+    // Only actual embedded content should keep a restored draft protected.
+    if (input.querySelector('[app-mention-path], [data-prompt-link-href], img')
+      || [...input.querySelectorAll('[contenteditable="false"]')].some(node => !node.closest('.ProseMirror-widget'))
       || form.querySelector('[data-testid*="attachment" i], [data-testid*="file-preview" i], [app-mention-path], blockquote')
       || [...form.querySelectorAll('input[type="file"]')].some(field => field.files?.length)) {
       disarm();

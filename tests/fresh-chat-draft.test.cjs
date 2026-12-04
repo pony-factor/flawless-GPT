@@ -43,6 +43,26 @@ test('a fresh chat clears a late restore without editing its source conversation
   assert.equal(source.deletes(), 0);
 });
 
+test('a restored draft with ProseMirror decorations clears after homepage startup', async t => {
+  const { document, input, deletes } = fixture(t);
+  document.documentElement.setAttribute('data-ghrc-homepage-booting', '');
+  input.innerHTML = '<p><span class="ProseMirror-widget" contenteditable="false"><span contenteditable="false"></span></span>Restored draft</p>';
+  await Promise.resolve();
+  assert.equal(input.textContent, 'Restored draft');
+  document.documentElement.removeAttribute('data-ghrc-homepage-booting');
+  await Promise.resolve();
+  assert.equal(input.textContent, '');
+  assert.equal(deletes(), 1);
+});
+
+test('a restored draft with an embedded app remains protected', async t => {
+  const { input, deletes } = fixture(t);
+  input.innerHTML = '<p><span contenteditable="false" app-mention-path="app://first-app">First app</span>Draft</p>';
+  await Promise.resolve();
+  assert.equal(input.textContent, 'First appDraft');
+  assert.equal(deletes(), 0);
+});
+
 test('dispatcher and other intentional composer input remains after a fresh start', async t => {
   const { window, input, deletes } = fixture(t);
   input.textContent = 'A new task';
