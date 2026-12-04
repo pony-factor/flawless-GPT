@@ -115,6 +115,7 @@
         "js/chat/stale-rate-limit.js",
         "js/chat/hide-share-label.js",
         "js/composer/placeholder.js",
+        "js/composer/fresh-chat-draft.js",
         "js/composer/colors.js",
         "js/chat/force-high-thinking.js",
         "js/composer/autofocus-composer.js",
