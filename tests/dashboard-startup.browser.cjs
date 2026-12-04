@@ -150,12 +150,28 @@ test("cached dashboard controls and highlights mount before the host page finish
       const image = document.querySelector(".ghrc-dispatcher-art");
       return image?.complete && image.naturalWidth > 0;
     });
-    const iconBounds = await dispatcherArt.boundingBox();
-    const buttonBounds = await bulkMerge.boundingBox();
-    assert.ok(iconBounds && buttonBounds && iconBounds.width > 0 && iconBounds.height > 0);
-    assert.ok(iconBounds.x >= buttonBounds.x && iconBounds.y >= buttonBounds.y &&
-      iconBounds.x + iconBounds.width <= buttonBounds.x + buttonBounds.width &&
-      iconBounds.y + iconBounds.height <= buttonBounds.y + buttonBounds.height);
+    const desktopViewport = page.viewportSize();
+    for (const viewport of [desktopViewport, { width: 390, height: 800 }]) {
+      await page.setViewportSize(viewport);
+      const corner = await bulkMerge.evaluate(button => {
+        const panel = button.closest("#github-repositories-for-chatgpt").getBoundingClientRect();
+        const image = button.querySelector("img");
+        const bounds = button.getBoundingClientRect();
+        const search = button.closest(".ghrc-toolbar").nextElementSibling.getBoundingClientRect();
+        return {
+          edgeGap: [bounds.top - panel.top, panel.right - bounds.right],
+          fillsButton: image.getBoundingClientRect().width === bounds.width &&
+            image.getBoundingClientRect().height === bounds.height,
+          objectFit: getComputedStyle(image).objectFit,
+          clippedCorner: !button.contains(document.elementFromPoint(bounds.right - 1, bounds.top + 1)),
+          searchIsClear: search.right <= bounds.left || search.top >= bounds.bottom,
+        };
+      });
+      assert.deepEqual(corner, {
+        edgeGap: [1, 1], fillsButton: true, objectFit: "cover", clippedCorner: true, searchIsClear: true,
+      });
+    }
+    await page.setViewportSize(desktopViewport);
     assert.equal(await bulkMerge.innerText(), "", "button is icon-only");
     await bulkMerge.click();
     // The click dispatches an asynchronous message to the extension worker.

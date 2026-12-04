@@ -20,9 +20,10 @@ html.dark :is(#github-repositories-for-chatgpt, #ghrc-pinned-issues) {
   --ghrc-fg: #1f2328;
   --ghrc-fg-muted: #656d76;
   --ghrc-mark-filter: none;
+  --ghrc-panel-radius: 12px;
   background: var(--ghrc-canvas);
   border: 1px solid var(--ghrc-border);
-  border-radius: 12px;
+  border-radius: var(--ghrc-panel-radius);
   box-sizing: border-box;
   color: var(--ghrc-fg);
   container-type: inline-size;
@@ -127,24 +128,30 @@ html.dark #github-repositories-for-chatgpt {
 }
 
 #github-repositories-for-chatgpt .ghrc-chat-dispatcher {
-  align-items: center;
   background: transparent;
   border: 0;
+  border-start-end-radius: calc(var(--ghrc-panel-radius) - 1px);
   cursor: pointer;
-  display: inline-flex;
-  flex: none;
-  height: 35px;
-  justify-content: center;
-  padding: 1px;
-  width: 35px;
+  display: block;
+  height: 64px;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  overflow: hidden;
+  padding: 0;
+  position: absolute;
+  width: 88px;
+}
+
+#github-repositories-for-chatgpt .ghrc-public-notice:has(+ .ghrc-chat-dispatcher) {
+  margin-inline-end: 82px;
 }
 
 #github-repositories-for-chatgpt .ghrc-dispatcher-art {
   display: block;
-  height: 33px;
-  object-fit: contain;
+  height: 100%;
+  object-fit: cover;
   pointer-events: none;
-  width: 33px;
+  width: 100%;
 }
 
 #github-repositories-for-chatgpt .ghrc-state button:hover,
@@ -153,7 +160,11 @@ html.dark #github-repositories-for-chatgpt {
   background: color-mix(in srgb, var(--ghrc-canvas-subtle) 85%, var(--ghrc-fg) 15%);
 }
 
-#github-repositories-for-chatgpt .ghrc-chat-dispatcher:focus-visible,
+#github-repositories-for-chatgpt .ghrc-chat-dispatcher:focus-visible {
+  outline: 2px solid var(--ghrc-accent);
+  outline-offset: -3px;
+}
+
 #github-repositories-for-chatgpt .ghrc-wooten-link-submit:focus-visible,
 #github-repositories-for-chatgpt .ghrc-wooten-link-search input:focus-visible,
 #github-repositories-for-chatgpt .ghrc-state button:focus-visible,
