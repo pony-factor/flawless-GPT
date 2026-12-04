@@ -378,6 +378,30 @@ test('streamed word spans keep punctuation before sidebar buttons through hydrat
   await page.close();
 });
 
+test('ChatGPT text runs keep punctuation before sidebar buttons after rendering and replacement', async () => {
+  const page = await fixture({ openExternalLinksInSplitView: true }, null, true,
+    '<p><span data-d-component="popover-trigger"><a href="https://example.org/source">Source</a></span><span data-d-text-flow="run">, and </span><strong>more</strong></p>');
+  const punctuation = page.locator('.ghrc-link-trailing-punctuation');
+  try {
+    await punctuation.waitFor({ timeout: 3000 });
+    assert.equal(await punctuation.textContent(), ',');
+    assert.equal(await page.locator('main p').textContent(), 'Source, and more');
+
+    await page.locator('[data-d-text-flow="run"]').evaluate(run => {
+      const replacement = run.cloneNode(false);
+      replacement.textContent = '. See ';
+      run.replaceWith(replacement);
+    });
+    await page.waitForFunction(() => document.querySelector('.ghrc-link-trailing-punctuation')?.textContent === '.');
+    assert.equal(await page.locator('main p').textContent(), 'Source. See more');
+    await page.evaluate(() => settingsListeners.forEach(listener =>
+      listener({ openExternalLinksInSplitView: { newValue: false } }, 'local')));
+    assert.equal(await page.locator('[data-d-text-flow="run"]').textContent(), '. See ');
+  } finally {
+    await page.close();
+  }
+});
+
 test('long links wrap beside their button without overflowing a narrow chat', async () => {
   const page = await fixture({ openExternalLinksInSplitView: true });
   await page.locator('.ghrc-link-with-actions').waitFor();

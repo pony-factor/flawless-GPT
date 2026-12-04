@@ -3,6 +3,7 @@
   const HISTORY_MODAL_SETTING_KEY = "dismissHistoryRateLimitModal";
   const STRIP_UTM_TRACKING_SETTING_KEY = "stripUtmTracking";
   const USER_MESSAGE_SELECTOR = '[data-message-author-role="user"], [data-conversation-role="user"], [data-author-role="user"], [data-testid="user-message"], [data-markdown-text-tone="user-message"]';
+  const TEXT_FLOW_SELECTOR = 'span[data-d-text-flow="word"], span[data-d-text-flow="run"]';
   const MODAL_ID = "modal-conversation-history-rate-limit";
   const DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]';
   const EXTERNAL_DIALOG_TITLE = "External site";
@@ -871,10 +872,10 @@
       let blocked = false;
       for (let node = tail.nextSibling, count = 0; node && count < 8; node = node.nextSibling, count += 1) {
         if (node.nodeType === Node.ELEMENT_NODE && node.classList.contains('ghrc-link-with-actions')) continue;
-        // The streaming renderer wraps individual words, including sentence
-        // punctuation, in spans. Read their text without moving React's spans.
+        // ChatGPT wraps words and runs of prose in spans. Read their text
+        // without moving React's spans.
         const textNode = node.nodeType === Node.TEXT_NODE ? node
-          : node.nodeType === Node.ELEMENT_NODE && node.matches('span[data-d-text-flow="word"]')
+          : node.nodeType === Node.ELEMENT_NODE && node.matches(TEXT_FLOW_SELECTOR)
             && node.childNodes.length === 1 && node.firstChild.nodeType === Node.TEXT_NODE
             ? node.firstChild : null;
         if (!textNode) {
@@ -1057,7 +1058,7 @@
 
   function inspectMutationNode(node) {
     if (!(node instanceof Element)) return;
-    if (node.matches('span[data-d-text-flow="word"]')) node = node.parentElement;
+    if (node.matches(TEXT_FLOW_SELECTOR)) node = node.parentElement;
     if (!node) return;
     if (node.matches('.ghrc-link-with-actions') && node.previousElementSibling?.matches('a[href]')) {
       ensureLinkActions(node.previousElementSibling);
@@ -1100,7 +1101,7 @@
     decorateExternalLinks(document.documentElement);
     new MutationObserver((mutations) => {
       for (const mutation of mutations) {
-        if (mutation.type === 'childList' && mutation.target.matches?.('span[data-d-text-flow="word"]')) {
+        if (mutation.type === 'childList' && mutation.target.matches?.(TEXT_FLOW_SELECTOR)) {
           queueMutationNode(mutation.target);
         }
         if (mutation.type === "characterData") {
