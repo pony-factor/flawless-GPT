@@ -68,6 +68,7 @@ const pinnedRepositoryList = document.getElementById("pinned-repositories");
 const pinnedRepositoryTemplate = document.getElementById("pinned-repository-template");
 const hideDictationButtonInput = document.getElementById("hide-dictation-button");
 const preserveScrollPositionOnSendInput = document.getElementById("preserve-scroll-position-on-send");
+const ludicrousModeInput = document.getElementById("ludicrous-mode");
 const messageQueueMaxHeightPercentInput = document.getElementById("message-queue-max-height-percent");
 const hideShareLabelInput = document.getElementById("hide-share-label");
 const compactNewChatHeaderInput = document.getElementById("compact-new-chat-header");
@@ -453,6 +454,7 @@ async function loadSettings() {
     pinnedRepositories: [],
     hideDictationButton: false,
     preserveScrollPositionOnSend: false,
+    ludicrousMode: false,
     messageQueueMaxHeightPercent: DEFAULT_MESSAGE_QUEUE_MAX_HEIGHT_PERCENT,
     hideShareLabel: false,
     compactNewChatHeader: true,
@@ -532,6 +534,7 @@ async function loadSettings() {
   showYoutubeSearchInput.checked = settings.showYoutubeSearch !== false;
   hideDictationButtonInput.checked = Boolean(settings.hideDictationButton);
   preserveScrollPositionOnSendInput.checked = Boolean(settings.preserveScrollPositionOnSend);
+  ludicrousModeInput.checked = settings.ludicrousMode === true;
   messageQueueMaxHeightPercentInput.value = normalizedMessageQueueMaxHeightPercent(settings.messageQueueMaxHeightPercent);
   hideShareLabelInput.checked = Boolean(settings.hideShareLabel);
   compactNewChatHeaderInput.checked = Boolean(settings.compactNewChatHeader);
@@ -668,6 +671,7 @@ async function saveSettings() {
       pinnedRepositories: pinnedRepositoriesFromList(),
       hideDictationButton: hideDictationButtonInput.checked,
       preserveScrollPositionOnSend: preserveScrollPositionOnSendInput.checked,
+      ludicrousMode: ludicrousModeInput.checked,
       messageQueueMaxHeightPercent: normalizedMessageQueueMaxHeightPercent(messageQueueMaxHeightPercentInput.value),
       hideShareLabel: hideShareLabelInput.checked,
       compactNewChatHeader: compactNewChatHeaderInput.checked,

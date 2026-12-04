@@ -88,7 +88,7 @@
     scheduleMount();
   }
 
-  function start(event) {
+  async function start(event) {
     if (!event.isTrusted || pending || !context.active()) return;
     if (!sharePath()) {
       window.alert("Start a saved ChatGPT conversation before sharing it for a PR.");
@@ -104,6 +104,21 @@
       window.alert("This draft already contains PR creation instructions. Review it before sending.");
       return;
     }
+    const job = { route: location.href, draft, confirmation: null, dialog: null, copying: false };
+    pending = job;
+    scheduleMount();
+    let ludicrousMode = false;
+    try {
+      const settings = await globalThis.chrome?.storage?.local?.get({ ludicrousMode: false });
+      ludicrousMode = settings?.ludicrousMode === true;
+    } catch (error) {
+      context.handleError(error);
+    }
+    if (!current(job)) return reset(job);
+    if (ludicrousMode) {
+      void openNativeShare(job);
+      return;
+    }
     const confirmation = document.createElement("dialog");
     confirmation.id = "ghrc-pr-source-confirmation";
     confirmation.setAttribute("aria-labelledby", "ghrc-pr-source-confirmation-title");
@@ -115,8 +130,7 @@
         <button type="button">Share and send</button>
       </form>`;
     if (!draft.text.trim()) confirmation.querySelector("p").append(" Flawless will use this conversation as the PR request.");
-    const job = { route: location.href, draft, confirmation, dialog: null, copying: false };
-    pending = job;
+    job.confirmation = confirmation;
     confirmation.addEventListener("close", () => {
       if (job.confirmation) reset(job);
     }, { once: true });
