@@ -7,9 +7,14 @@
     'button[aria-label*="send" i]',
     'button[aria-label*="submit" i]',
   ].join(",");
-  const MESSAGE_SELECTOR = '[data-testid^="conversation-turn-"], [data-message-author-role], [data-content-search-unit-key]';
-  const MESSAGE_ID_ATTRIBUTES = ["data-message-id", "data-content-search-unit-key", "data-testid"];
-  const READING_BLOCK_SELECTOR = "p, li, pre, h1, h2, h3";
+  const STOP_BUTTON_SELECTOR = 'button[data-testid="stop-button"], button[aria-label="Stop" i], button[aria-label*="Stop generating" i], button[aria-label*="Stop response" i]';
+  const SCROLL_TO_BOTTOM_SELECTOR = 'button[data-testid="scroll-to-bottom-button"], button[aria-label="Scroll to bottom" i]';
+  const SEND_START_TIMEOUT_MS = 10_000;
+  const SETTLE_TIMEOUT_MS = 500;
+  const MESSAGE_SELECTOR = '[data-turn-key], [data-testid^="conversation-turn-"], [data-message-author-role], [data-content-search-unit-key]';
+  const ANCHOR_OWNER_SELECTOR = '[data-message-id], [data-turn-key], [data-testid^="conversation-turn-"], [data-content-search-unit-key]:not([data-content-search-unit-key^="fallback-turn-"])';
+  const MESSAGE_ID_ATTRIBUTES = ["data-message-id", "data-turn-key", "data-content-search-unit-key", "data-testid"];
+  const READING_BLOCK_SELECTOR = "p, li, pre, tr, h1, h2, h3, h4, h5, h6";
   const COMPOSER_SELECTOR = '#prompt-textarea, [contenteditable="true"]';
   const SIDEBAR_LABELS = /^(?:open|close|expand|collapse|show|hide) sidebar$/i;
   const SIDEBAR_SCROLL_SELECTOR = 'aside, nav, [role="navigation"], [data-testid*="sidebar" i], [data-testid*="history" i], #sidebar';
@@ -27,7 +32,7 @@
   let guard = null;
   let restoreScheduled = false;
   let resizeObserver = null;
-  let inputTimer = null;
+  let guardTimer = null;
 
   function isScrollableElement(element) {
     if (!element) return false;
@@ -58,6 +63,10 @@
     // handler bound to the main conversation, including when details opens
     // after a send has already captured the reading position.
     const conversation = document.querySelector('[aria-label="Conversation"]');
+    const timeline = conversation?.closest('[data-app-action-timeline-scroll]')
+      || conversation?.querySelector('[data-app-action-timeline-scroll]')
+      || document.querySelector('[data-app-action-timeline-scroll]');
+    if (timeline?.clientHeight && isScrollableElement(timeline)) return timeline;
     const conversationScroller = scrollableAncestor(conversation);
     if (conversationScroller) return conversationScroller;
     const turns = (conversation || document).querySelectorAll(MESSAGE_SELECTOR);
@@ -161,22 +170,31 @@
       + (container === document.scrollingElement ? 0 : window.scrollY);
   }
 
+  function renderedRect(element) {
+    // A virtualized turn can still have a connected DOM node and a reserved
+    // height while its contents have no layout box.
+    if (!element?.checkVisibility({ contentVisibilityAuto: true, visibilityProperty: true })) return null;
+    const rect = element.getBoundingClientRect();
+    return rect.height ? rect : null;
+  }
+
   function readingAnchor(container) {
     const viewport = containerViewport(container);
-    const messages = [...container.querySelectorAll(MESSAGE_SELECTOR)];
-    for (const message of messages) {
-      const blocks = [...message.querySelectorAll(READING_BLOCK_SELECTOR)];
-      for (const element of [...blocks, message]) {
-        const rect = element.getBoundingClientRect();
-        if (rect.height && rect.bottom > viewport.top && rect.top < viewport.bottom) {
-          const owner = element.closest('[data-message-id], [data-content-search-unit-key], [data-testid^="conversation-turn-"]');
-          const attribute = owner && MESSAGE_ID_ATTRIBUTES.find(name => owner.hasAttribute(name));
-          const selector = attribute && `[${attribute}="${CSS.escape(owner.getAttribute(attribute))}"]`;
-          const blockIndex = owner && element !== owner
-            ? Array.from(owner.querySelectorAll(READING_BLOCK_SELECTOR)).indexOf(element) : -1;
-          return { element, top: anchorTop(element, container), selector, blockIndex };
-        }
-      }
+    for (const message of container.querySelectorAll(MESSAGE_SELECTOR)) {
+      const rect = renderedRect(message);
+      if (!rect || rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue;
+      const block = [...message.querySelectorAll(READING_BLOCK_SELECTOR)].find(element => {
+        const rect = renderedRect(element);
+        return rect && rect.bottom > viewport.top && rect.top < viewport.bottom;
+      });
+      const element = block || message;
+      const owner = element.closest(ANCHOR_OWNER_SELECTOR);
+      const attribute = owner && MESSAGE_ID_ATTRIBUTES.find(name => owner.getAttribute(name)
+        && (name !== "data-testid" || owner.getAttribute(name).startsWith("conversation-turn-")));
+      const selector = attribute && `[${attribute}="${CSS.escape(owner.getAttribute(attribute))}"]`;
+      const blockIndex = block && owner && block !== owner
+        ? Array.from(owner.querySelectorAll(READING_BLOCK_SELECTOR)).indexOf(block) : -1;
+      return { element, top: anchorTop(element, container), selector, blockIndex };
     }
     return null;
   }
@@ -194,10 +212,10 @@
 
     const container = currentGuardContainer();
     if (!container) return;
-    if (guard.acceptingInput) { rememberPosition(container); return; }
+    if (guard.sending) updateResponseState();
 
     const anchor = guard.anchor;
-    if (anchor?.selector && !container.contains(anchor.element)) {
+    if (anchor?.selector && (!container.contains(anchor.element) || !anchor.element.closest(anchor.selector))) {
       const owner = container.querySelector(anchor.selector);
       const replacement = anchor.blockIndex < 0
         ? owner : owner?.querySelectorAll(READING_BLOCK_SELECTOR)[anchor.blockIndex];
@@ -205,7 +223,8 @@
     }
     // Reverse-flex threads use negative offsets relative to the bottom. Keep
     // visible text at the same screen position as streaming adds content.
-    const hasAnchor = anchor?.element.isConnected && container.contains(anchor.element);
+    const hasAnchor = anchor && container.contains(anchor.element)
+      && (!anchor.selector || anchor.element.closest(anchor.selector)) && renderedRect(anchor.element);
     // Rects include CSS scaling; scrollTop remains in the element's own units.
     const scale = container.currentCSSZoom
       || container.getBoundingClientRect().height / container.offsetHeight || 1;
@@ -223,7 +242,9 @@
       }
     }
     if (hasAnchor) guard.scrollTop = container.scrollTop;
-    else guard.anchor = readingAnchor(container);
+    // A different visible turn is often just a temporary result of eviction.
+    // Keep the original identity until it mounts again or the user scrolls.
+    else if (!anchor) guard.anchor = readingAnchor(container);
     if (Math.abs(container.scrollLeft - guard.scrollLeft) > 0.5) {
       container.scrollLeft = guard.scrollLeft;
     }
@@ -236,7 +257,7 @@
   }
 
   function stopGuard() {
-    clearTimeout(inputTimer);
+    clearTimeout(guardTimer);
     resizeObserver?.disconnect();
     resizeObserver = null;
     if (guard?.container) {
@@ -264,36 +285,31 @@
     for (const child of container.children) resizeObserver.observe(child);
   }
 
-  function rememberPosition(container) {
-    guard.scrollTop = container.scrollTop;
-    guard.scrollLeft = container.scrollLeft;
-    guard.anchor = readingAnchor(container);
-  }
-
-  function allowUserScroll() {
-    if (!guard) return;
-    guard.acceptingInput = true;
-    clearTimeout(inputTimer);
-    inputTimer = window.setTimeout(() => {
-      if (!guard) return;
-      const container = currentGuardContainer();
-      if (container) rememberPosition(container);
-      guard.acceptingInput = false;
-    }, 180);
+  function updateResponseState() {
+    const composer = document.querySelector('#prompt-textarea, [data-composer-markdown][contenteditable="true"]');
+    const form = composer?.closest('form, [data-type="unified-composer"]');
+    const generating = [...(form || document).querySelectorAll(STOP_BUTTON_SELECTOR)]
+      .some(button => button.checkVisibility({ visibilityProperty: true }));
+    if (generating === guard.generating) return;
+    guard.generating = generating;
+    clearTimeout(guardTimer);
+    if (!generating) guardTimer = window.setTimeout(stopGuard, SETTLE_TIMEOUT_MS);
   }
 
   function isSidebarTarget(target) {
     return SIDEBAR_LABELS.test(target?.closest?.('button[aria-label]')?.getAttribute('aria-label')?.trim() || '');
   }
 
-  function beginGuard(firstSend = false) {
+  function beginGuard(sending = false) {
     if (!enabled) return;
     // Enter, native click, submit and FIFO sends belong to the same reading
     // position. Never replace it with an intermediate native scroll offset.
     if (guard && guard.path === location.pathname) {
-      if (firstSend === true) {
-        guard.acceptingInput = false;
-        guard.firstSend ||= !/\/c\//.test(location.pathname);
+      if (sending && !guard.sending) {
+        guard.sending = true;
+        guard.firstSend = !/\/c\//.test(location.pathname);
+        clearTimeout(guardTimer);
+        guardTimer = window.setTimeout(stopGuard, SEND_START_TIMEOUT_MS);
       }
       scheduleRestore(); return;
     }
@@ -308,10 +324,13 @@
       anchor: readingAnchor(container),
       scrollLeft: container.scrollLeft,
       path: location.pathname,
-      firstSend: firstSend === true && !/\/c\//.test(location.pathname),
+      sending,
+      generating: false,
+      firstSend: sending && !/\/c\//.test(location.pathname),
       styles: [],
     };
     protectContainer(container);
+    guardTimer = window.setTimeout(stopGuard, sending ? SEND_START_TIMEOUT_MS : SETTLE_TIMEOUT_MS);
 
     queueMicrotask(scheduleRestore);
     requestAnimationFrame(scheduleRestore);
@@ -333,8 +352,10 @@
   });
 
   document.addEventListener("click", (event) => {
-    if (enabled && isSidebarTarget(event.target)) beginGuard();
-    if (enabled && isSendButtonTarget(event.target)) beginGuard(true);
+    if (!enabled) return;
+    if (event.target?.closest?.(SCROLL_TO_BOTTOM_SELECTOR)) { stopGuard(); return; }
+    if (isSidebarTarget(event.target)) beginGuard();
+    if (isSendButtonTarget(event.target)) beginGuard(true);
   }, true);
 
   document.addEventListener("submit", (event) => {
@@ -343,8 +364,9 @@
   }, true);
 
   window.addEventListener("keydown", (event) => {
-    if (guard && isUserScrollKey(event) && !event.target?.closest?.('input, textarea, [contenteditable="true"]')) {
-      allowUserScroll();
+    if (guard && isUserScrollKey(event) && !isSidebarScrollTarget(event.target)
+      && !event.target?.closest?.('input, textarea, [contenteditable="true"], [role="dialog"]')) {
+      stopGuard();
       return;
     }
     if (enabled && shouldBeginForKeydown(event)) beginGuard(true);
@@ -354,18 +376,13 @@
     if (!guard) return;
     const target = event.target === document ? document.scrollingElement : event.target;
     const container = currentGuardContainer();
-    if (target === container) {
-      if (guard.acceptingInput) allowUserScroll();
-      restorePosition(); scheduleRestore();
-    }
+    if (target === container) scheduleRestore();
   }, true);
 
   document.addEventListener("wheel", (event) => {
-    // Let ChatGPT handle chat-history wheel input itself, even when the
-    // conversation scroller falls back to document.scrollingElement.
-    if (!enabled || event.ctrlKey || event.defaultPrevented || isSidebarScrollTarget(event.target)) return;
-    const container = findConversationScrollContainer();
-    if (!container.contains(event.target)) return;
+    if (!guard || !event.deltaY || event.ctrlKey || event.defaultPrevented || isSidebarScrollTarget(event.target)) return;
+    const container = currentGuardContainer();
+    if (!container?.contains(event.target)) return;
     // Horizontal source cards compute overflow-y:auto too, even when they
     // cannot scroll vertically. Only hand off to a pane with a vertical range.
     let nested = event.target instanceof Element ? event.target : event.target?.parentElement;
@@ -382,31 +399,29 @@
       }
       nested = nested.parentElement;
     }
-    if (!event.cancelable) { allowUserScroll(); return; }
-    beginGuard();
-    guard.acceptingInput = false;
-    clearTimeout(inputTimer);
-    event.preventDefault();
-    // A streaming update can move the native scroller before the pending
-    // animation frame restores it. Apply the wheel to the reading position.
-    restorePosition();
-    const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? container.clientHeight : 1;
-    container.scrollTop += event.deltaY * scale;
-    container.scrollLeft += event.deltaX * scale;
-    rememberPosition(container);
-  }, { capture: true, passive: false });
-  document.addEventListener("touchmove", allowUserScroll, { capture: true, passive: true });
+    // Once the user moves the conversation, hand control back to the browser.
+    stopGuard();
+  }, { capture: true, passive: true });
+  document.addEventListener("touchmove", (event) => {
+    if (guard && !isSidebarScrollTarget(event.target) && currentGuardContainer()?.contains(event.target)) stopGuard();
+  }, { capture: true, passive: true });
   window.addEventListener("pointerdown", (event) => {
     if (isSidebarTarget(event.target)) { beginGuard(); return; }
-    allowUserScroll();
     // Capture before focus can scroll a tall composer into view.
     if (isSendButtonTarget(event.target)) {
-      if (guard) guard.acceptingInput = false;
       beginGuard(true);
+    } else if (guard && event.target === currentGuardContainer()) {
+      // A click on the scrolling surface can be a scrollbar interaction.
+      stopGuard();
     }
   }, true);
   window.addEventListener("ghrc:before-composer-send", () => beginGuard(true));
-  new MutationObserver(scheduleRestore).observe(document.documentElement, { childList: true, subtree: true });
+  new MutationObserver(scheduleRestore).observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: [...MESSAGE_ID_ATTRIBUTES, "aria-label", "hidden"],
+  });
 
   void loadPreference();
 })();

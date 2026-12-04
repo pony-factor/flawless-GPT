@@ -141,6 +141,38 @@ test('a streaming follow-up keeps the visible paragraph when ChatGPT remounts th
   await page.close();
 });
 
+test('a Work follow-up keeps the timeline anchor across temporary turn eviction', async () => {
+  const { page, errors } = await fixture(false);
+  const scroller = page.locator('#conversation-scroller');
+  await scroller.evaluate(el => {
+    el.setAttribute('data-app-action-timeline-scroll', '');
+    el.innerHTML = `<div aria-label="Conversation">${Array.from({ length: 12 }, (_, i) =>
+      `<article data-turn-key="turn-${i}"><p>Reply ${i}</p></article>`).join('')}</div>`;
+    el.scrollTop = 400;
+    document.querySelector('[data-testid="send-button"]').onclick = () => {
+      const anchor = el.querySelector('[data-turn-key="turn-4"]');
+      const placeholder = document.createElement('article');
+      anchor.replaceWith(placeholder);
+      el.scrollTop = el.scrollHeight;
+      window.restoreTurn = () => {
+        placeholder.replaceWith(anchor.cloneNode(true));
+        el.querySelector('[data-turn-key="turn-0"]').style.height = '220px';
+      };
+    };
+  });
+  const paragraph = scroller.locator('[data-turn-key="turn-4"] p');
+  const before = await paragraph.evaluate(el => el.getBoundingClientRect().top);
+  await page.locator('[data-testid="send-button"]').click();
+  await page.waitForFunction(() => document.querySelector('#conversation-scroller').scrollTop === 400);
+  await page.evaluate(() => window.restoreTurn());
+  await page.waitForFunction(top => {
+    const anchor = document.querySelector('[data-turn-key="turn-4"] p');
+    return Math.abs(anchor.getBoundingClientRect().top - top) < 1;
+  }, before, { timeout: 2000 });
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
 for (const withConversation of [false, true]) {
   test(`chat history scrolls with ${withConversation ? 'active conversation guard' : 'empty chat fallback'}`, async () => {
     const { page, errors } = await fixture(withConversation);
@@ -198,6 +230,45 @@ test('main conversation remains scrollable after assistant details opens beside 
   await page.mouse.wheel(0, 180);
   await page.waitForFunction(() => document.getElementById('details').scrollTop > 0);
   assert.equal(await page.locator('#conversation-scroller').evaluate(el => el.scrollTop), mainTop);
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test('wheel input stays native before and after sending a follow-up', async () => {
+  const { page, errors } = await fixture(true);
+  const visibleReply = page.locator('[data-testid="conversation-turn-4"]');
+  await page.locator('#conversation-scroller').evaluate(el => { el.scrollTop = 400; });
+  const wheelWasCancelled = () => visibleReply.evaluate(el => !el.dispatchEvent(
+    new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 5 }),
+  ));
+  assert.equal(await wheelWasCancelled(), false, 'idle wheel input');
+  await page.locator('[data-testid="send-button"]').click();
+  assert.equal(await wheelWasCancelled(), false, 'wheel input during a send');
+  await page.mouse.move(400, 100);
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => document.querySelector('#conversation-scroller').scrollTop > 400);
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test('the send guard releases when the response finishes', async () => {
+  const { page, errors } = await fixture(true);
+  const scroller = page.locator('#conversation-scroller');
+  await scroller.evaluate(el => {
+    const stop = document.createElement('button');
+    stop.setAttribute('aria-label', 'Stop');
+    document.querySelector('[data-testid="send-button"]').onclick = () => {
+      el.scrollTop = el.scrollHeight;
+      el.after(stop);
+    };
+    window.finishResponse = () => stop.remove();
+    el.scrollTop = 400;
+  });
+  await page.locator('[data-testid="send-button"]').click();
+  await page.waitForFunction(() => document.querySelector('#conversation-scroller').scrollTop === 400);
+  await page.evaluate(() => window.finishResponse());
+  await page.waitForFunction(() => !document.querySelector('#conversation-scroller').style.overflowAnchor,
+    null, { timeout: 2500 });
   assert.deepEqual(errors, []);
   await page.close();
 });
