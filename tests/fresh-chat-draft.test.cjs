@@ -80,3 +80,54 @@ test('reloads, explicit prompt links, and contextual drafts keep their input', a
   await Promise.resolve();
   for (const { input } of kept) assert.equal(input.value ?? input.textContent, 'Keep this');
 });
+
+test('known stale synthetic input is cleared, but an intentional identical insert is preserved', async t => {
+  for (const deliberate of [false, true]) {
+    const { window, input, deletes } = fixture(t, { url: 'https://chatgpt.com/c/original' });
+    input.textContent = 'Previous draft';
+    await Promise.resolve();
+    window.history.pushState(null, '', '/');
+    window.dispatchEvent(new window.Event('ghrc:route-change'));
+    input.dispatchEvent(new window.InputEvent('input', {
+      bubbles: true, ...(deliberate ? { inputType: 'insertText', data: 'Previous draft' } : {}),
+    }));
+    await Promise.resolve();
+    assert.equal(input.textContent, deliberate ? 'Previous draft' : '');
+    assert.equal(deletes(), deliberate ? 0 : 1);
+  }
+});
+
+test('project landing clears a draft but project conversation and prompt links do not', async t => {
+  for (const [url, clear] of [
+    ['https://chatgpt.com/g/g-p-test/project', true],
+    ['https://chatgpt.com/g/g-p-test/c/existing', false],
+    ['https://chatgpt.com/g/g-p-test/project?prompt=Keep', false],
+  ]) {
+    const { input, deletes } = fixture(t, { url });
+    input.textContent = 'Restored text';
+    await Promise.resolve();
+    assert.equal(input.textContent, clear ? '' : 'Restored text');
+    assert.equal(deletes(), clear ? 1 : 0);
+  }
+});
+
+test('textarea restores without DOM mutations are detected by the startup poll', async t => {
+  const { input, window } = fixture(t, { markup: '<form><textarea id="prompt-textarea"></textarea></form>' });
+  input.value = 'Silently restored';
+  await new Promise(resolve => window.setTimeout(resolve, 250));
+  assert.equal(input.value, '');
+  input.value = 'Intentional';
+  input.dispatchEvent(new window.InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+  await new Promise(resolve => window.setTimeout(resolve, 250));
+  assert.equal(input.value, 'Intentional');
+});
+
+test('multiple visible editors are never cleared', async t => {
+  const { input, deletes } = fixture(t, {
+    markup: '<form><div id="prompt-textarea" contenteditable="true"></div><div data-composer-markdown contenteditable="true"></div></form>',
+  });
+  input.textContent = 'Keep ambiguous draft';
+  await Promise.resolve();
+  assert.equal(input.textContent, 'Keep ambiguous draft');
+  assert.equal(deletes(), 0);
+});

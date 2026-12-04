@@ -133,6 +133,8 @@ jobs:
             command: node --test --test-name-pattern='^(?!.*(?:[Ss]croll|[Rr]eflow)).*(?:[Cc]lipboard|[Aa]ttachment|[Aa]pp (mention|identity|chip|restoration)|[Pp]lugin|file (bytes|cards)|queues an image|saved image-only|selected text)' tests/message-queue.browser.cjs
           - name: Chromium scrolling and layout
             command: node --test --test-name-pattern='[Ss]croll|[Rr]eflow' tests/message-queue.browser.cjs
+          - name: Chromium fresh chat draft safety
+            command: node --test tests/fresh-chat-draft.browser.cjs
           - name: Chromium manual web search controls
             command: node --test tests/disable-manual-web-search.browser.cjs
           - name: Chromium links and source-image safety
