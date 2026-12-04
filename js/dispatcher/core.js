@@ -4,7 +4,27 @@ const SETTLE_MS = 1500;
 const POOL_SIZE = 10;
 const JOBS_PER_CHAT = 3;
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const CHAT_URL = /^https:\/\/chatgpt\.com\/c\/[A-Za-z0-9-]+\/?(?:[?#].*)?$/;
+const PROJECT_SEGMENT = 'g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?';
+const PROJECT_HOME = new RegExp('^https://chatgpt\\.com/g/(' + PROJECT_SEGMENT + ')/project/?$');
+const CHAT_URL = new RegExp('^https://chatgpt\\.com/(?:g/' + PROJECT_SEGMENT + '/)?c/[A-Za-z0-9-]+/?(?:[?#].*)?$');
+const PROJECT_ID = /^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[A-Za-z0-9-]+)?\//;
+const HOME = 'https://chatgpt.com/';
+function projectURL(value) {
+  const match = String(value ?? '').trim().match(PROJECT_HOME);
+  return match ? HOME + 'g/' + match[1] + '/project' : null;
+}
+function isFreshURL(url) {
+  return url === HOME || PROJECT_HOME.test(url || '');
+}
+function projectId(url) {
+  return String(url || '').match(PROJECT_ID)?.[1] || null;
+}
+function sameFreshURL(actual, expected) {
+  return isFreshURL(actual) && isFreshURL(expected) && projectId(actual) === projectId(expected);
+}
+function matchesConversation(url, source) {
+  return CHAT_URL.test(url || '') && projectId(url) === projectId(source);
+}
 
 const GITHUB_COMMENT_POLICY = [
   "GitHub PR comment policy: Do not publish routine CI polling, workflow progress, branch synchronization confirmations, merge readiness, or repeated status checks as PR comments. Report those updates only in ChatGPT.",
@@ -18,7 +38,7 @@ function chatURL(value) {
 }
 
 function validSnapshot(s, now = Date.now(), allowFresh = false) {
-  return Boolean(s && (CHAT_URL.test(s.url) || allowFresh && s.fresh && s.url === 'https://chatgpt.com/') && s.known && s.composerReady
+  return Boolean(s && (CHAT_URL.test(s.url) || allowFresh && s.fresh && isFreshURL(s.url)) && s.known && s.composerReady
     && !s.active && !s.queueLength && !s.submissionPending
     && (allowFresh && s.fresh || s.latestUserAnswered && s.assistantComplete) && s.signature && Number.isFinite(s.stableSince)
     && Number.isFinite(s.observedAt) && now - s.stableSince >= SETTLE_MS
@@ -131,7 +151,7 @@ function shouldRotate(tasks, worker) {
     task.status === 'merged' && task.chatUrl === worker.url).length >= JOBS_PER_CHAT;
 }
 
-const api = { SETTLE_MS, POOL_SIZE, JOBS_PER_CHAT, REPOSITORY, CHAT_URL, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, checklistManifest, scopedPrompt, mergeReminder, canAssign, shouldRotate };
+const api = { SETTLE_MS, POOL_SIZE, JOBS_PER_CHAT, REPOSITORY, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, checklistManifest, scopedPrompt, mergeReminder, canAssign, shouldRotate };
 globalThis.__ghrcDispatcherCore = api;
 if (typeof module !== "undefined") module.exports = api;
 })();

@@ -2,6 +2,10 @@
 
 Open the pony artwork button at the upper right of the Flawless repository dashboard (**Bulk merge**), or use **ChatGPT → Open chat dispatcher** from the Flawless popup or full settings. The dispatcher is part of Flawless and uses its existing GitHub connection. It does not need a separate extension, native app, terminal process, API key, or running Codex session.
 
+## Optional Project destination
+
+In Flawless settings or the popup, directly below **Show Bulk merge button**, paste the URL of an existing ChatGPT Project (ending in `/project`). Leave the field empty for ordinary ChatGPT chats. A new pool saves that destination for its ten fresh tabs and subsequent rotations; changing the global setting does not move existing chats or change a running pool. Detach a paused pool and start a new one to apply a different destination. The dashboard shows the pool destination. If ChatGPT navigates a worker outside the expected Project, the slot stops for review rather than silently sending in an ordinary chat.
+
 ## Start or resume
 
 1. Enter the target GitHub repository as `owner/repository`. While paused, either **paste checklist items** into the dashboard and select **Import incomplete items**, or import a JSON task manifest. The Studio manifest format remains supported; previously submitted tasks stay excluded from new assignments. A pasted Markdown checklist accepts `- [ ]` and `- [x]` entries, numbered checkboxes, ordinary bullet lists, and one task per line. Completed `[x]` items are skipped; Markdown headings are copied into each task as section context.

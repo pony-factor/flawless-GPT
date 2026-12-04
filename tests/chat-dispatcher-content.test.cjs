@@ -341,3 +341,17 @@ test('Work replies without a rendered user prompt require assistant completion',
   assert.equal(adapter.idle(adapter.snapshot()), false);
   dom.window.close();
 });
+
+test('an empty Project page is a fresh worker but its conversation page is not', () => {
+  const { dom, w, adapter, advance } = fixture();
+  const home = 'https://chatgpt.com/g/g-p-' + 'a'.repeat(32) + '-project/project';
+  dom.reconfigure({ url: home });
+  w.document.querySelector('main').replaceChildren();
+  adapter.snapshot();
+  advance(1600);
+  assert.equal(adapter.snapshot().fresh, true);
+  assert.equal(adapter.idle(adapter.snapshot()), true);
+  dom.reconfigure({ url: home.replace(/\/project$/, '/c/thread-1') });
+  assert.equal(adapter.snapshot().fresh, false);
+  dom.window.close();
+});

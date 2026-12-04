@@ -525,3 +525,54 @@ test('unpaired pages and invalid GitHub inputs cannot control dispatch', async t
   assert.equal(h.sandbox.__ghrcDispatcherCore.parseConfirmations(
     forged, 'example/project', 'task-0059').length, 0);
 });
+
+test('Project preference is captured at first Start and does not move the pool on resume', async t => {
+  const h = await harness(t);
+  const home = 'https://chatgpt.com/g/g-p-' + 'a'.repeat(32) + '-project/project';
+  const state = h.state(); state.paused = true; state.workers = [];
+  await h.sandbox.chrome.storage.local.set({ chatDispatcherState: state, chatDispatcherProjectUrl: home });
+  const created = [];
+  h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: 100 + created.length }; };
+  await h.module.command({ type: 'start' });
+  assert.equal(h.state().projectUrl, home);
+  assert.equal(created.length, 10);
+  assert.ok(created.every(tab => tab.url === home && tab.active === false));
+  await h.sandbox.chrome.storage.local.set({ chatDispatcherProjectUrl: '' });
+  await h.module.command({ type: 'start' });
+  assert.equal(created.length, 10);
+  assert.equal(h.state().projectUrl, home);
+});
+
+test('Project rotation retains the old tab if the new tab redirects outside its destination', async t => {
+  for (const redirect of [false, true]) {
+    const h = await harness(t, { confirmed: true });
+    const home = 'https://chatgpt.com/g/g-p-' + 'a'.repeat(32) + '-project/project';
+    h.state().projectUrl = home;
+    const original = home.replace(/\/project$/, '/c/thread-1');
+    h.state().workers[0].url = original;
+    h.snapshots[0].url = original;
+    h.state().tasks.unshift(
+      { id: 'prior-1', status: 'merged', chatUrl: original },
+      { id: 'prior-2', status: 'merged', chatUrl: original },
+    );
+    const created = [], removed = [];
+    h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: 101 }; };
+    h.sandbox.chrome.tabs.remove = async id => { removed.push(id); };
+    const get = h.sandbox.chrome.tabs.get;
+    h.sandbox.chrome.tabs.get = async id => id === 101 ? { id, url: redirect ? 'https://chatgpt.com/' : home } : get(id);
+    await h.module.tick();
+    assert.equal(created.length, 1);
+    assert.equal(created[0].url, home);
+    assert.deepEqual(removed, redirect ? [] : [1]);
+    if (!redirect) assert.equal(h.state().workers[0].url, home);
+  }
+});
+
+test('an invalid saved Project destination cannot open any workers', async t => {
+  const h = await harness(t);
+  const state = h.state(); state.paused = true; state.workers = [];
+  await h.sandbox.chrome.storage.local.set({ chatDispatcherState: state, chatDispatcherProjectUrl: 'https://example.com/project' });
+  h.sandbox.chrome.tabs.create = async () => { assert.fail('invalid destination must never open a tab'); };
+  await assert.rejects(h.module.command({ type: 'start' }), /Invalid Chat Dispatcher Project URL/);
+  assert.equal(h.state().workers.length, 0);
+});

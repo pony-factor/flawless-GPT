@@ -133,6 +133,9 @@
               <small>Shows the sorting-icon shortcut to Chat Dispatcher in the repository dashboard header.</small>
             </span>
           </label>
+          <label for="chat-dispatcher-project-url">Chat Dispatcher Project (optional)</label>
+          <input id="chat-dispatcher-project-url" type="url" placeholder="https://chatgpt.com/g/g-p-…/project" aria-describedby="chat-dispatcher-project-help" autocomplete="off" spellcheck="false" />
+          <p id="chat-dispatcher-project-help" class="help">Paste an existing ChatGPT Project's URL for new worker pools and their replacement chats. Leave blank for ordinary chats. Existing pools keep their original destination.</p>
           <label class="preference">
             <input id="show-wooten-link-search" type="checkbox" />
             <span>
@@ -704,6 +707,7 @@
     <script src="js/settings/context.js"></script>
     <script src="js/github/token-vault.js"></script>
     <script src="js/dashboard/repository-search-shortcut.js"></script>
+    <script src="js/dispatcher/core.js"></script>
     <script src="js/settings/options.js"></script>
     <script src="js/settings/spellcheck-launcher-image.js"></script>
     <script src="js/dashboard/pinned-issues-model.js"></script>

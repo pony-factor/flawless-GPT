@@ -4,6 +4,8 @@
   const SETTLE_MS = 1500;
   const SEND_READY_MS = 5000;
   const HOMEPAGE_BOOT_ATTR = 'data-ghrc-homepage-booting';
+  const projectHome = /^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?\/project\/?$/;
+  const isFreshURL = url => url === 'https://chatgpt.com/' || projectHome.test(url);
   const SEND_SELECTORS = [
     'button[data-testid="composer-submit-button"]',
     'button[data-testid="send-button"]',
@@ -77,7 +79,7 @@
       stableSince = Date.now();
     }
     const workOnly = !user && Boolean(assistant?.getAttribute('data-content-search-unit-key')?.startsWith('fallback-turn-'));
-    const fresh = location.href === 'https://chatgpt.com/' && !user && !assistant;
+    const fresh = isFreshURL(location.href) && !user && !assistant;
     const latestUserAnswered = Boolean(user && assistant && (user.compareDocumentPosition(assistant) & Node.DOCUMENT_POSITION_FOLLOWING));
     // Completion controls must belong to the assistant, never to the user's toolbar.
     const assistantComplete = Boolean(assistant && (assistant.matches('[data-message-status="finished"], [data-state="complete"]')
@@ -201,8 +203,8 @@
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 100));
-      const newConversation = held.fresh && /^https:\/\/chatgpt\.com\/c\/[A-Za-z0-9-]+\/?(?:[?#].*)?$/.test(location.href);
-      if (location.href !== held.url && !newConversation && !(held.fresh && new URL(location.href).origin === 'https://chatgpt.com' && new URL(location.href).pathname === '/')) return { ok: false, uncertain: true, reason: 'Route changed during submission; review this slot before retrying.' };
+      const newConversation = held.fresh && /^https:\/\/chatgpt\.com\/(?:g\/g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?\/)?c\/[A-Za-z0-9-]+\/?(?:[?#].*)?$/.test(location.href);
+      if (location.href !== held.url && !newConversation && !(held.fresh && isFreshURL(location.href))) return { ok: false, uncertain: true, reason: 'Route changed during submission; review this slot before retrying.' };
       const latest = role('user');
       if (latest && latest !== previousUser && (!held.fresh || newConversation) && latest.textContent.includes(`Dispatch reference: ${held.nonce}`)) {
         submissionPending = false;
