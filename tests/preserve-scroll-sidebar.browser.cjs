@@ -233,3 +233,42 @@ test('main conversation remains scrollable after assistant details opens beside 
   assert.deepEqual(errors, []);
   await page.close();
 });
+
+test('wheel input stays native before and after sending a follow-up', async () => {
+  const { page, errors } = await fixture(true);
+  const visibleReply = page.locator('[data-testid="conversation-turn-4"]');
+  await page.locator('#conversation-scroller').evaluate(el => { el.scrollTop = 400; });
+  const wheelWasCancelled = () => visibleReply.evaluate(el => !el.dispatchEvent(
+    new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 5 }),
+  ));
+  assert.equal(await wheelWasCancelled(), false, 'idle wheel input');
+  await page.locator('[data-testid="send-button"]').click();
+  assert.equal(await wheelWasCancelled(), false, 'wheel input during a send');
+  await page.mouse.move(400, 100);
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => document.querySelector('#conversation-scroller').scrollTop > 400);
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test('the send guard releases when the response finishes', async () => {
+  const { page, errors } = await fixture(true);
+  const scroller = page.locator('#conversation-scroller');
+  await scroller.evaluate(el => {
+    const stop = document.createElement('button');
+    stop.setAttribute('aria-label', 'Stop');
+    document.querySelector('[data-testid="send-button"]').onclick = () => {
+      el.scrollTop = el.scrollHeight;
+      el.after(stop);
+    };
+    window.finishResponse = () => stop.remove();
+    el.scrollTop = 400;
+  });
+  await page.locator('[data-testid="send-button"]').click();
+  await page.waitForFunction(() => document.querySelector('#conversation-scroller').scrollTop === 400);
+  await page.evaluate(() => window.finishResponse());
+  await page.waitForFunction(() => !document.querySelector('#conversation-scroller').style.overflowAnchor,
+    null, { timeout: 2500 });
+  assert.deepEqual(errors, []);
+  await page.close();
+});
