@@ -3,6 +3,7 @@
   const context = globalThis.__ghrcExtensionContext;
   const SETTLE_MS = 1500;
   const SEND_READY_MS = 5000;
+  const HOMEPAGE_BOOT_ATTR = 'data-ghrc-homepage-booting';
   const SEND_SELECTORS = [
     'button[data-testid="composer-submit-button"]',
     'button[data-testid="send-button"]',
@@ -90,7 +91,8 @@
       url: location.href, fresh, workOnly, known: fresh || Boolean((user || workOnly) && assistant) && (!shared || shared.stateReady && shared.roleStateKnown), active,
       assistantComplete: assistantComplete && (!shared || shared.latestAssistantComplete),
       latestUserAnswered: workOnly || latestUserAnswered && (!shared || shared.latestUserAnswered),
-      composerReady: Boolean(input && !input.disabled && input.getAttribute('aria-disabled') !== 'true'),
+      composerReady: Boolean(input && !document.documentElement.hasAttribute(HOMEPAGE_BOOT_ATTR)
+        && !input.disabled && input.getAttribute('aria-disabled') !== 'true'),
       queueLength, submissionPending: submissionPending || Boolean(shared?.submissionPending), signature, stableSince, observedAt: Date.now(), reply,
       draftPresent: Boolean(draft.trim()) || contextPresent, draftTextPresent: Boolean(draft.trim()), hasContext: contextPresent, taskId: inferredTask,
       confirmationText: all(root(), '[data-message-author-role="assistant"], [data-content-search-unit-key$=":assistant"]').map(node => node.innerText || '').join('\n'),
@@ -251,7 +253,7 @@
     clearTimeout(wakeTimer);
     wakeTimer = setTimeout(() => { snapshot(); chrome.runtime.sendMessage({ type: 'ghrc-chat-dispatcher:wake' }).catch(() => {}); }, 1700);
   });
-  observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'data-state', 'data-message-status', 'aria-busy'] });
+  observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'data-state', 'data-message-status', 'aria-busy', HOMEPAGE_BOOT_ATTR] });
   context?.onStop(() => { observer.disconnect(); clearTimeout(wakeTimer); chrome.runtime.onMessage.removeListener(onMessage); });
   snapshot();
 })();

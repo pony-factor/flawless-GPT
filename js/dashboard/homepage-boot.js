@@ -24,9 +24,8 @@
     observer?.disconnect();
     if (failOpenTimer !== null) clearTimeout(failOpenTimer);
 
-    requestAnimationFrame(() => {
-      root.removeAttribute(BOOT_ATTR);
-    });
+    // Dispatcher workers can start in background tabs without animation frames.
+    root.removeAttribute(BOOT_ATTR);
   }
 
   function revealWhenReady() {
@@ -54,10 +53,8 @@
     attributeFilter: [COMPACT_LAYOUT_READY_ATTR, REPOSITORIES_READY_ATTR],
   });
 
-  // Leave the native page usable if ChatGPT never mounts a dashboard.
-  failOpenTimer = window.setTimeout(() => {
-    if (!context.active() || !document.getElementById(WIDGET_ID)) reveal();
-  }, FAIL_OPEN_MILLISECONDS);
+  // Leave the native page usable if dashboard initialization stalls.
+  failOpenTimer = window.setTimeout(reveal, FAIL_OPEN_MILLISECONDS);
   context.onStop(reveal);
   window.navigation?.addEventListener("navigate", (event) => {
     if (new URL(event.destination.url).pathname !== "/") reveal();

@@ -242,6 +242,23 @@ test('a hidden native Send is rejected', () => {
   dom.window.close();
 });
 
+test('a fresh worker waits for the homepage startup mask to clear', async () => {
+  const { dom, w, adapter, advance } = fixture();
+  dom.reconfigure({ url: 'https://chatgpt.com/' });
+  w.document.querySelector('main').replaceChildren();
+  const root = w.document.documentElement;
+  root.setAttribute('data-ghrc-homepage-booting', 'true');
+  const input = w.document.querySelector('textarea');
+  adapter.snapshot();
+  advance(1600);
+  const message = { nonce: 'boot', signature: adapter.snapshot().signature, prompt: 'Next task' };
+  assert.equal((await adapter.prepare(message)).ok, false);
+  assert.equal(input.value, '');
+  root.removeAttribute('data-ghrc-homepage-booting');
+  assert.equal((await adapter.prepare(message)).ok, true);
+  dom.window.close();
+});
+
 test('the home composer waits for its label-only Send to become enabled', async () => {
   const { dom, w, adapter, advance } = fixture();
   dom.reconfigure({ url: 'https://chatgpt.com/' });
