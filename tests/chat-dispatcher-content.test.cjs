@@ -235,11 +235,38 @@ test('Flawless pending submissions and composer context are honored without enqu
   dom.window.close();
 });
 
-test('a hidden native Send returned by a shared helper is rejected', () => {
+test('a hidden native Send is rejected', () => {
   const { dom, w, adapter } = fixture();
   const send = w.document.querySelector('[data-testid="send-button"]'); send.hidden = true;
-  w.__ghrcMessageQueue = { findNativeSend: () => send };
   assert.equal(adapter.nativeSend(w.document.querySelector('textarea')), undefined);
+  dom.window.close();
+});
+
+test('the home composer waits for its label-only Send to become enabled', async () => {
+  const { dom, w, adapter, advance } = fixture();
+  dom.reconfigure({ url: 'https://chatgpt.com/' });
+  w.document.querySelector('main').replaceChildren();
+  const form = w.document.querySelector('form');
+  const stale = form.querySelector('button');
+  stale.disabled = true;
+  const send = w.document.createElement('button');
+  send.type = 'submit';
+  send.setAttribute('aria-label', 'Send');
+  send.disabled = true;
+  form.insertAdjacentHTML('beforeend', '<button type="submit" aria-label="Send clipboard or queue as prompt"></button>');
+  form.append(send);
+  let clicks = 0;
+  send.addEventListener('click', event => { event.preventDefault(); clicks++; });
+  adapter.snapshot();
+  advance(1600);
+  assert.equal(adapter.nativeSend(form.querySelector('textarea')), undefined);
+  const preparing = adapter.prepare({ nonce: 'home', signature: adapter.snapshot().signature, prompt: 'Next task' });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(clicks, 0);
+  send.disabled = false;
+  assert.equal((await preparing).ok, true);
+  assert.equal((await adapter.commit({ nonce: 'home' })).pendingIdentity, true);
+  assert.equal(clicks, 1);
   dom.window.close();
 });
 

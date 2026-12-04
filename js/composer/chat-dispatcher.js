@@ -2,6 +2,13 @@
   if (globalThis.__ghrcChatDispatcherAdapter?.isAlive?.()) return;
   const context = globalThis.__ghrcExtensionContext;
   const SETTLE_MS = 1500;
+  const SEND_READY_MS = 5000;
+  const SEND_SELECTORS = [
+    'button[data-testid="composer-submit-button"]',
+    'button[data-testid="send-button"]',
+    'button#composer-submit-button',
+    'button[aria-label="Send" i], button[aria-label="Send prompt" i], button[aria-label="Send message" i]',
+  ];
   let signature = '';
   let stableSince = Date.now();
   let reservation = null;
@@ -41,11 +48,15 @@
   const stopSelector = 'button[data-testid*="stop" i], button[aria-label="Stop" i], button[aria-label*="Stop generating" i], button[aria-label*="Stop response" i]';
 
   function nativeSend(input) {
-    const sharedSend = globalThis.__ghrcMessageQueue?.findNativeSend?.(input);
-    return (sharedSend ? [sharedSend] : all(form(input) || document, 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button#composer-submit-button, button[aria-label^="Send" i], button[type="submit"]'))
-      .find(button => visible(button) && !button.id.startsWith('ghrc-') && !String(button.className).includes('ghrc-')
-        && !/stop|interrupt|steer|voice|dictat|speech|search/i.test(`${button.getAttribute('aria-label')} ${button.getAttribute('data-testid')}`)
-        && !button.disabled && button.getAttribute('aria-disabled') !== 'true');
+    const scope = input?.closest('form') || form(input);
+    if (!scope) return;
+    for (const selector of SEND_SELECTORS) {
+      const button = all(scope, selector).find(candidate =>
+        !candidate.id.startsWith('ghrc-') && !String(candidate.className).includes('ghrc-')
+        && !/stop|interrupt|steer|voice|dictat|speech|search/i.test(`${candidate.getAttribute('aria-label')} ${candidate.getAttribute('data-testid')}`)
+        && !candidate.matches(':disabled, [aria-disabled="true"]'));
+      if (button) return button;
+    }
   }
 
   function snapshot() {
@@ -140,12 +151,20 @@
         && composer() === input && current.url === before.url;
     };
     if (!await write(input, message.prompt, original, canWrite)) return { ok: false, reason: 'Composer did not accept text; draft retained for review.' };
-    await new Promise(resolve => setTimeout(resolve, 100));
-    if (!canWrite() || !matchesDraft(input, message.prompt)) {
-      return { ok: false, reason: 'Chat or draft changed after filling; prompt remains unsent.' };
-    }
-    reservation = { nonce: message.nonce, input, prompt: message.prompt, signature: before.signature, url: before.url, fresh: before.fresh, expires: Date.now() + 15000 };
-    return { ok: true, nonce: message.nonce };
+    // Background tabs can render or enable the native Send after accepting text.
+    // Wait in prepare so the dispatcher can still honor Pause before commit.
+    const deadline = performance.now() + SEND_READY_MS;
+    do {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      if (!canWrite() || !matchesDraft(input, message.prompt)) {
+        return { ok: false, reason: 'Chat or draft changed after filling; prompt remains unsent.' };
+      }
+      if (nativeSend(input)) {
+        reservation = { nonce: message.nonce, input, prompt: message.prompt, signature: before.signature, url: before.url, fresh: before.fresh, expires: Date.now() + 15000 };
+        return { ok: true, nonce: message.nonce };
+      }
+    } while (performance.now() < deadline);
+    return { ok: false, reason: 'No genuine native Send control; refusing interrupt/steer controls.' };
   }
 
   async function commit(message) {
