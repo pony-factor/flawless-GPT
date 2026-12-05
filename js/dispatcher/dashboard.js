@@ -7,12 +7,23 @@ const sessionId = /^(?:legacy|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a
 let state = { paused: true, tasks: [], workers: [], events: [] };
 let sessions = [];
 let renderedRepository;
+let deleted = false;
 const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
 const notice = text => { $('notice').textContent = text; $('notice').hidden = !text; };
+function markDeleted() {
+  deleted = true;
+  $('run-status').textContent = 'Deleted';
+  $('run-status').classList.remove('live');
+  for (const control of document.querySelectorAll('button, input, textarea')) control.disabled = true;
+  notice('This dispatcher session was deleted. Open another dispatcher to continue.');
+}
 async function request(message) {
   if (!connected) throw Error('Preview only. Open this dashboard from Flawless to connect your chats.');
   const response = await chrome.runtime.sendMessage({ ...message, sessionId, type: `ghrc-chat-dispatcher:${message.type}` });
-  if (!response?.ok) throw Error(response?.error || 'The dispatcher did not respond.');
+  if (!response?.ok) {
+    if (response?.error === 'This dispatcher session was deleted.') markDeleted();
+    throw Error(response?.error || 'The dispatcher did not respond.');
+  }
   return response;
 }
 async function action(message) {
@@ -41,7 +52,35 @@ function render() {
     link.href = `chat-dispatcher.html?session=${encodeURIComponent(session.id)}`;
     link.target = '_blank';
     link.rel = 'noopener';
-    $('session-list').append(link);
+    const group = el('div', undefined, 'session-entry');
+    const remove = el('button', undefined, 'session-delete');
+    remove.type = 'button';
+    remove.disabled = !session.paused;
+    const name = session.repository || 'empty dispatcher';
+    remove.title = session.paused ? 'Delete ' + name : 'Pause this dispatcher before deleting it';
+    remove.setAttribute('aria-label', 'Delete dispatcher ' + name + ' ' + session.id.slice(0, 8));
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', 'M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 4v6m4-6v6');
+    svg.append(path);
+    remove.append(svg);
+    remove.addEventListener('click', () => {
+      if (confirm('Delete the dispatcher for ' + name + '? Its task list and activity will be removed. ChatGPT conversations and open worker tabs will not be deleted.')) {
+        remove.disabled = true;
+        action({ type: 'delete-session', targetId: session.id }).finally(() => {
+          if (remove.isConnected) remove.disabled = !session.paused;
+        });
+      }
+    });
+    group.append(link, remove);
+    $('session-list').append(group);
   }
   if (!sessions.some(session => session.id !== sessionId)) $('session-list').append(el('span', 'No other dispatcher sessions yet.'));
   const destination = $('project-destination');
@@ -106,11 +145,12 @@ function render() {
 }
 
 async function refresh() {
+  if (deleted) return;
   if (connected) {
     state = (await request({ type: 'state' })).state;
     sessions = (await request({ type: 'sessions' })).sessions;
   }
-  render();
+  if (!deleted) render();
 }
 
 function initialize() {
@@ -155,11 +195,15 @@ function initialize() {
 
   if (connected) {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local') return;
+      if (area !== 'local' || deleted) return;
+      if (changes.chatDispatcherDeletedSessionIds?.newValue?.includes(sessionId)) {
+        markDeleted();
+        return;
+      }
       const currentKey = sessionId === 'legacy' ? 'chatDispatcherState' : `chatDispatcherState:${sessionId}`;
       const currentPauseKey = sessionId === 'legacy' ? 'chatDispatcherPaused' : `chatDispatcherPaused:${sessionId}`;
-      if (changes[currentKey]) { state = changes[currentKey].newValue; render(); }
-      if (changes[currentPauseKey] || changes.chatDispatcherSessionIds || Object.keys(changes).some(key =>
+      if (changes[currentKey]?.newValue) { state = changes[currentKey].newValue; render(); }
+      if (changes[currentPauseKey] || changes.chatDispatcherSessionIds || changes.chatDispatcherDeletedSessionIds || Object.keys(changes).some(key =>
         key.startsWith('chatDispatcherState:') || key === 'chatDispatcherState')) {
         refresh().catch(error => notice(error.message));
       }
