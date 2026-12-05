@@ -13,6 +13,7 @@ async function configuredHome() {
   return url;
 }
 const REGISTRY_KEY = 'chatDispatcherSessionIds';
+const DELETED_KEY = 'chatDispatcherDeletedSessionIds';
 const SESSION_ID = /^(?:legacy|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i;
 const stateKey = id => id === 'legacy' ? 'chatDispatcherState' : `chatDispatcherState:${id}`;
 const pausedKey = id => id === 'legacy' ? 'chatDispatcherPaused' : `chatDispatcherPaused:${id}`;
@@ -27,18 +28,50 @@ const locked = (id, action) => {
   return next;
 };
 async function sessionIds() {
-  const values = await chrome.storage.local.get([REGISTRY_KEY, 'chatDispatcherState']);
+  const values = await chrome.storage.local.get([REGISTRY_KEY, DELETED_KEY, 'chatDispatcherState']);
   const ids = Array.isArray(values[REGISTRY_KEY]) ? values[REGISTRY_KEY] : [];
   // Older single-dispatcher sessions remain accessible and are never overwritten.
-  return [...new Set([...(values.chatDispatcherState ? ['legacy'] : []), ...ids.filter(id => SESSION_ID.test(id))])];
+  return [...new Set([...(values.chatDispatcherState ? ['legacy'] : []), ...ids.filter(id => SESSION_ID.test(id))])]
+    .filter(id => !(values[DELETED_KEY] || []).includes(id));
+}
+function withRegistry(action) {
+  const next = registrySerial.then(action);
+  registrySerial = next.catch(() => {});
+  return next;
+}
+async function requireUndeleted(id) {
+  const values = await chrome.storage.local.get([DELETED_KEY]);
+  if ((values[DELETED_KEY] || []).includes(id)) throw Error('This dispatcher session was deleted.');
 }
 function registerSession(id) {
-  const next = registrySerial.then(async () => {
+  return withRegistry(async () => {
+    await requireUndeleted(id);
     const ids = await sessionIds();
     if (!ids.includes(id)) await chrome.storage.local.set({ [REGISTRY_KEY]: [...ids, id] });
   });
-  registrySerial = next.catch(() => {});
-  return next;
+}
+function deleteSession(id, target) {
+  if (typeof target !== 'string' || !SESSION_ID.test(target) || target === id) {
+    throw Error('Choose another dispatcher session.');
+  }
+  // Serialize against Start, dispatch ticks, and other changes in the target,
+  // not the requesting dashboard: two dashboards may delete concurrently.
+  return locked(target, () => withRegistry(async () => {
+    await requireUndeleted(id);
+    const ids = await sessionIds();
+    if (!ids.includes(target)) throw Error('Dispatcher session not found.');
+    if (!(await readState(target)).paused) throw Error('Pause that dispatcher before deleting it.');
+    const values = await chrome.storage.local.get([DELETED_KEY]);
+    // Keep a tombstone so an already-open dashboard cannot register it again.
+    await chrome.storage.local.set({
+      [REGISTRY_KEY]: ids.filter(candidate => candidate !== target),
+      [DELETED_KEY]: [...(values[DELETED_KEY] || []), target]
+    });
+    await chrome.storage.local.remove([stateKey(target), pausedKey(target)]);
+    pauseRequested.delete(target);
+    pauseEpoch.delete(target);
+    return { ok: true };
+  }));
 }
 const readState = async (id = 'legacy') => {
   const values = await chrome.storage.local.get([stateKey(id), pausedKey(id)]);
@@ -546,11 +579,18 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   message = { ...message, type: message.type.slice('ghrc-chat-dispatcher:'.length) };
   // Pause bypasses the worker lock and applies only to this session.
+  if (message.type === 'delete-session') {
+    Promise.resolve().then(() => deleteSession(id, message.targetId))
+      .then(respond, error => respond({ ok: false, error: error.message }));
+    return true;
+  }
   if (message.type === 'pause') {
     pauseRequested.add(id);
     pauseEpoch.set(id, (pauseEpoch.get(id) || 0) + 1);
-    chrome.storage.local.set({ [pausedKey(id)]: true })
-      .then(() => respond({ ok: true }), error => respond({ ok: false, error: error.message }));
+    withRegistry(async () => {
+      await requireUndeleted(id);
+      await chrome.storage.local.set({ [pausedKey(id)]: true });
+    }).then(() => respond({ ok: true }), error => respond({ ok: false, error: error.message }));
     return true;
   }
   if (message.type === 'start') message = { ...message, pauseEpoch: pauseEpoch.get(id) || 0 };
@@ -581,14 +621,14 @@ chrome.tabs.onRemoved.addListener(tabId => {
     }
   })))).catch(() => {});
 });
-const pauseOnStartup = async () => {
+const pauseOnStartup = () => withRegistry(async () => {
   const ids = await sessionIds();
   for (const id of ids) {
     pauseRequested.add(id);
     pauseEpoch.set(id, (pauseEpoch.get(id) || 0) + 1);
   }
   await chrome.storage.local.set(Object.fromEntries(ids.map(id => [pausedKey(id), true])));
-};
+});
 chrome.runtime.onStartup.addListener(pauseOnStartup);
 chrome.runtime.onInstalled.addListener(pauseOnStartup);
 chrome.alarms.create('chat-dispatcher', { periodInMinutes: 0.5 }).catch(() => console.error('Could not schedule the dispatcher alarm.'));

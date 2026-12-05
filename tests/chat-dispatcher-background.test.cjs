@@ -31,6 +31,12 @@ async function harness(t, { confirmed = false, merged = true, busy = false, afte
       for (const [key, value] of Object.entries(values)) {
         if (!['chatDispatcherState', 'chatDispatcherPaused'].includes(key)) sessionStorage[key] = structuredClone(value);
       }
+    }, remove: async keys => {
+      for (const key of keys) {
+        if (key === 'chatDispatcherState') state = undefined;
+        else if (key === 'chatDispatcherPaused') pausedFlag = false;
+        else delete sessionStorage[key];
+      }
     } } },
     runtime: { id: 'test', getURL: path => `chrome-extension://test/${path}`, onMessage: { addListener: fn => { handler = fn; } }, onStartup: event, onInstalled: event },
     scripting: { executeScript: async () => {} },
@@ -575,4 +581,39 @@ test('an invalid saved Project destination cannot open any workers', async t => 
   h.sandbox.chrome.tabs.create = async () => { assert.fail('invalid destination must never open a tab'); };
   await assert.rejects(h.module.command({ type: 'start' }), /Invalid Chat Dispatcher Project URL/);
   assert.equal(h.state().workers.length, 0);
+});
+
+test('deleting a paused session removes its data without touching other sessions or worker tabs', async t => {
+  const h = await harness(t);
+  await h.module.command({ type: 'state' }, SESSION_A);
+  await h.module.command({ type: 'import', repository: 'example/project',
+    manifest: [{ id: 'one', prompt: 'Old task' }] }, SESSION_B);
+  h.sessionStorage['chatDispatcherPaused:' + SESSION_B] = true;
+  h.sessionStorage['chatDispatcherState:' + SESSION_B].workers = [{ tabId: 77 }];
+  const send = targetId => new Promise(resolve => h.handler()({
+    type: 'ghrc-chat-dispatcher:delete-session', sessionId: SESSION_A, targetId
+  }, { id: 'test', url: 'chrome-extension://test/chat-dispatcher.html?session=' + SESSION_A }, resolve));
+  assert.equal((await send('legacy')).ok, false, 'running legacy session is protected');
+  assert.equal((await send(SESSION_A)).ok, false, 'current session is protected');
+  assert.equal((await send(SESSION_B)).ok, true);
+  assert.equal(h.sessionStorage['chatDispatcherState:' + SESSION_B], undefined);
+  assert.equal(h.sessionStorage['chatDispatcherPaused:' + SESSION_B], undefined);
+  assert.deepEqual(Array.from(await h.module.sessionIds()), ['legacy', SESSION_A]);
+  assert.equal(h.calls.length, 0, 'no worker messages are sent');
+  await assert.rejects(h.module.command({ type: 'state' }, SESSION_B), /deleted/);
+  assert.equal((await send(SESSION_B)).ok, false);
+  await h.module.command({ type: 'state' }, SESSION_A);
+});
+
+test('a paused legacy session can also be deleted', async t => {
+  const h = await harness(t);
+  h.state().paused = true;
+  await h.module.command({ type: 'state' }, SESSION_A);
+  const result = await new Promise(resolve => h.handler()({
+    type: 'ghrc-chat-dispatcher:delete-session', sessionId: SESSION_A, targetId: 'legacy'
+  }, { id: 'test', url: 'chrome-extension://test/chat-dispatcher.html?session=' + SESSION_A }, resolve));
+  assert.equal(result.ok, true);
+  assert.equal(h.state(), undefined);
+  assert.deepEqual(Array.from(await h.module.sessionIds()), [SESSION_A]);
+  await assert.rejects(h.module.command({ type: 'state' }, 'legacy'), /deleted/);
 });

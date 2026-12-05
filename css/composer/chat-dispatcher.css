@@ -48,3 +48,5 @@ button:hover:not(:disabled),.file-button:hover,.new-dispatcher:hover{background:
 :focus-visible,.checklist-import textarea:focus-visible{outline-color:#dfc7ff}
 @media(max-width:700px){main{padding:20px 14px 32px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.lower{grid-template-columns:1fr}.toolbar>label:first-child{flex-basis:100%}.new-dispatcher{margin-left:0}.workers{grid-template-columns:repeat(auto-fit,minmax(155px,1fr))}}
 @media(max-width:380px){header{align-items:flex-start}.workers{grid-template-columns:1fr}.stats>div{padding:12px}}
+
+.session-entry{display:inline-flex;align-items:stretch;border:1px solid #344051;border-radius:6px;max-width:100%}.session-list .session-entry a{border:0;border-radius:5px 0 0 5px;overflow-wrap:anywhere}.session-delete{display:flex;align-items:center;justify-content:center;flex:none;width:30px;padding:0;border:0;border-left:1px solid #3d334a;border-radius:0 5px 5px 0;background:transparent;color:#c0b4d0}.session-delete svg{width:15px;height:15px}.session-delete:hover:not(:disabled){color:#ffb4b4;background:#4b283a}.session-delete:disabled{opacity:.35}
