@@ -537,9 +537,10 @@
   }
 
   function conversationRoot() {
-    // ChatGPT keeps a hidden conversation mounted alongside the visible one.
-    // Entity details can also render messages outside the conversation.
-    return [...document.querySelectorAll('[aria-label="Conversation"]')].find(isVisible) || document;
+    // ChatGPT can keep an empty conversation pane mounted before the transcript.
+    const panes = [...document.querySelectorAll('[aria-label="Conversation"], [data-app-action-timeline-scroll]')].filter(isVisible);
+    return panes.find(pane => pane.querySelector('[data-message-author-role], [data-content-search-unit-key], [data-testid="generated-image-gallery"]'))
+      || panes.find(pane => pane.matches('[aria-label="Conversation"]')) || document;
   }
 
   function isStoppedThinkingControl(node) {

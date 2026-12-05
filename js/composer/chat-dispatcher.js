@@ -40,8 +40,13 @@
   }
   const composerText = text => text.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/\n+$/, '');
   const matchesDraft = (input, text) => composerText(read(input)) === composerText(text);
-  const root = () => document.querySelector('[aria-label="Conversation"]') || document;
-  const role = name => [...root().querySelectorAll(`[data-message-author-role="${name}"], [data-content-search-unit-key$=":${name}"]`)].at(-1);
+  function root() {
+    // ChatGPT can leave an empty conversation pane mounted before the real one.
+    const panes = all(document, '[aria-label="Conversation"], [data-app-action-timeline-scroll]');
+    return panes.find(pane => pane.querySelector('[data-message-author-role], [data-content-search-unit-key], [data-testid="generated-image-gallery"]'))
+      || panes.find(pane => pane.matches('[aria-label="Conversation"]')) || document;
+  }
+  const role = (name, transcript = root()) => [...transcript.querySelectorAll(`[data-message-author-role="${name}"], [data-content-search-unit-key$=":${name}"]`)].at(-1);
   const normalize = text => String(text || '').replace(/\s+/g, ' ').trim();
   const hasContext = input => {
     const container = form(input);
@@ -65,8 +70,9 @@
   function snapshot() {
     const input = composer();
     const shared = globalThis.__ghrcMessageQueue?.getDispatcherLifecycle?.();
-    const assistant = role('assistant');
-    const user = role('user');
+    const transcript = root();
+    const assistant = role('assistant', transcript);
+    const user = role('user', transcript);
     const turn = assistant?.closest('[data-testid^="conversation-turn-"], article, .group') || assistant;
     const reply = assistant?.innerText || '';
     const currentSignature = `${location.href}\n${user?.getAttribute('data-message-id') || user?.textContent || ''}\n${reply}`;
@@ -97,7 +103,7 @@
         && !input.disabled && input.getAttribute('aria-disabled') !== 'true'),
       queueLength, submissionPending: submissionPending || Boolean(shared?.submissionPending), signature, stableSince, observedAt: Date.now(), reply,
       draftPresent: Boolean(draft.trim()) || contextPresent, draftTextPresent: Boolean(draft.trim()), hasContext: contextPresent, taskId: inferredTask,
-      confirmationText: all(root(), '[data-message-author-role="assistant"], [data-content-search-unit-key$=":assistant"]').map(node => node.innerText || '').join('\n'),
+      confirmationText: all(transcript, '[data-message-author-role="assistant"], [data-content-search-unit-key$=":assistant"]').map(node => node.innerText || '').join('\n'),
     };
   }
 

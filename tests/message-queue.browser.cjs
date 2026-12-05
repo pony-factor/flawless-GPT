@@ -422,6 +422,37 @@ test('queue follows the visible conversation when a hidden conversation precedes
   }
 });
 
+test('dispatcher reads receipts and merge confirmations from the populated conversation', async () => {
+  const p = await fixture({ liveMarkup: true });
+  try {
+    const receipt = 'DISPATCH_RECEIVED task-nonce';
+    const confirmation = `MERGE_CONFIRMED task-0059 https://github.com/example/project/pull/27 ${'a'.repeat(40)}`;
+    await p.evaluate(({ receipt, confirmation }) => {
+      const turns = document.getElementById('turns');
+      turns.setAttribute('aria-label', 'Conversation');
+      turns.setAttribute('data-app-action-timeline-scroll', '');
+      turns.insertAdjacentHTML('beforebegin', '<div aria-label="Conversation" data-app-action-timeline-scroll><div>Empty pane</div></div>');
+      const assistant = turns.querySelector('[data-content-search-unit-key$=":assistant"]');
+      for (const line of [receipt, confirmation]) {
+        const paragraph = document.createElement('p');
+        paragraph.textContent = line;
+        assistant.append(paragraph);
+      }
+      chrome.runtime.onMessage = { addListener() {}, removeListener() {} };
+      chrome.runtime.sendMessage = async () => {};
+    }, { receipt, confirmation });
+    await p.addScriptTag({ path: path.join(__dirname, '../js/composer/chat-dispatcher.js') });
+    const result = await p.evaluate(() => {
+      const { known, assistantComplete, latestUserAnswered, confirmationText } = __ghrcChatDispatcherAdapter.snapshot();
+      return { known, assistantComplete, latestUserAnswered, lines: confirmationText.split(/\n+/) };
+    });
+    assert.deepEqual(result, { known: true, assistantComplete: true, latestUserAnswered: true, lines: [receipt, confirmation] });
+    assert.deepEqual(p.errors, []);
+  } finally {
+    await p.close();
+  }
+});
+
 test('standalone queue button is opt-in and follows setting changes', async () => {
   const p = await fixture({ queueButton: false });
   assert.equal(await p.locator('#ghrc-message-queue-button').count(), 0);
