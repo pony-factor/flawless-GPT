@@ -5,6 +5,8 @@
   const BUTTON_ID = "ghrc-clipboard-send-button";
   const URL_BUTTON_ID = "ghrc-clipboard-open-url-button";
   const ROUTE_CHANGE_EVENT = "ghrc:route-change";
+  // Bound the amount of clipboard text inserted into the editor at once.
+  const MAX_INLINE_CLIPBOARD_LENGTH = 10_000;
 
   let enabled = false;
   let mountScheduled = false;
@@ -128,16 +130,14 @@
     return mentions;
   }
 
-  async function clipboardImageAttachment(blob, type, index) {
-    const extension = type === "image/jpeg" ? "jpg" : type === "image/svg+xml" ? "svg"
-      : type.slice("image/".length).replace(/[^a-z0-9]/gi, "") || "img";
+  async function clipboardAttachment(blob, name, type) {
     const dataUrl = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result);
       reader.onerror = () => reject(reader.error);
       reader.readAsDataURL(blob);
     });
-    return { name: `clipboard-image-${index + 1}.${extension}`, type, lastModified: Date.now(), dataUrl };
+    return { name, type, lastModified: Date.now(), dataUrl };
   }
 
   async function readClipboardPrompt() {
@@ -156,7 +156,9 @@
       if (imageType) {
         // Do not silently send just the text if reading a known image fails.
         const blob = await item.getType(imageType);
-        attachments.push(await clipboardImageAttachment(blob, imageType, attachments.length));
+        const extension = imageType === "image/jpeg" ? "jpg" : imageType === "image/svg+xml" ? "svg"
+          : imageType.slice("image/".length).replace(/[^a-z0-9]/gi, "") || "img";
+        attachments.push(await clipboardAttachment(blob, `clipboard-image-${attachments.length + 1}.${extension}`, imageType));
       }
       if (!text && item.types.includes("text/plain")) {
         text = await (await item.getType("text/plain")).text();
@@ -166,16 +168,23 @@
       }
     }
     if (!text && !attachments.length) text = await readClipboardText();
-    text = text.replace(/\r\n/g, "\n");
-    const markdown = appMentionsFromMarkdown(text);
-    if (markdown.mentions.length) return { ...markdown, attachments };
-    const mentions = appMentionsFromHtml(text, html);
-    if (mentions === null) {
+    const normalized = text.replace(/\r\n/g, "\n");
+    const markdown = normalized.includes("](app://") ? appMentionsFromMarkdown(normalized) : null;
+    const mentions = markdown?.mentions.length ? markdown.mentions : appMentionsFromHtml(normalized, html);
+    const tooLong = normalized.length > MAX_INLINE_CLIPBOARD_LENGTH;
+    if (mentions === null || (tooLong && mentions.length)) {
       const error = new Error("Clipboard plugin could not be preserved; paste manually");
       error.name = "ClipboardPluginError";
       throw error;
     }
-    return { text, mentions, attachments };
+    if (tooLong) {
+      if (normalized.trim()) {
+        const type = "text/plain";
+        attachments.push(await clipboardAttachment(new Blob([text], { type }), "pasted-text.txt", type));
+      }
+      return { text: "", mentions: [], attachments };
+    }
+    return { text: markdown?.mentions.length ? markdown.text : normalized, mentions, attachments };
   }
 
   function setButtonMessage(button, message) {
