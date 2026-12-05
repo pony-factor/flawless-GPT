@@ -1659,8 +1659,8 @@ test('Steer preserves draft edits made while waiting for the response to stop', 
   await p.close();
 });
 
-async function attachmentFixture(page, { images = false, portalInput = false, genericRemove = false } = {}) {
-  await page.evaluate(({ images, portalInput, genericRemove }) => {
+async function attachmentFixture(page, { images = false, portalInput = false, genericRemove = false, attachmentOnly = images } = {}) {
+  await page.evaluate(({ images, portalInput, genericRemove, attachmentOnly }) => {
     document.querySelector('form').insertAdjacentHTML('afterbegin', '<input type="file" aria-label="Attach files" multiple><div data-composer-attachments></div>');
     window.sentContexts = [];
     const input = document.querySelector('input[type=file]');
@@ -1695,7 +1695,7 @@ async function attachmentFixture(page, { images = false, portalInput = false, ge
       sentContexts.push([...surface.children].map(e => e.dataset.filename));
       surface.replaceChildren();
     });
-    if (images) {
+    if (attachmentOnly) {
       const nativeUpdate = window.update;
       window.update = () => {
         nativeUpdate();
@@ -1713,7 +1713,7 @@ async function attachmentFixture(page, { images = false, portalInput = false, ge
         update();
       });
     }
-  }, { images, portalInput, genericRemove });
+  }, { images, portalInput, genericRemove, attachmentOnly });
 }
 
 
@@ -1926,6 +1926,40 @@ for (const prompt of ['', 'Describe this image']) test(`clipboard button queues 
     await sentCount(p, 1);
     assert.deepEqual(await p.evaluate(() => sent), [prompt]);
     assert.deepEqual(await p.evaluate(() => sentContexts), [['clipboard-image-1.png']]);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    await p.close();
+  }
+});
+
+for (const active of [false, true]) test(`large clipboard text sends as a file (active=${active})`, async () => {
+  const p = await fixture({ active, clipboard: true });
+  try {
+    await attachmentFixture(p, { attachmentOnly: true });
+    const text = '  A long line with Unicode 📝 and accents é.\r\n'.repeat(4000);
+    await p.evaluate(text => {
+      Object.defineProperty(navigator, 'clipboard', { value: { readText: async () => text } });
+      document.querySelector('input[type="file"]').addEventListener('change', event => {
+        window.uploadedText = event.target.files[0].text();
+      });
+      editor.addEventListener('input', () => {
+        if (read().length > 10_000) throw new Error('Oversized clipboard text reached the editor');
+      });
+    }, text);
+    await p.locator('[data-composer-markdown]').fill('Keep this draft');
+    await p.locator('#ghrc-clipboard-send-button').click();
+    if (active) {
+      await p.waitForFunction(() => storage.queuedChatMessages?.['conversation:test']?.length === 1);
+      assert.equal(await p.evaluate(() => read()), 'Keep this draft');
+      assert.deepEqual(await p.evaluate(() => sent), []);
+      await p.evaluate(() => finish());
+    }
+    await sentCount(p, 1);
+    assert.deepEqual(await p.evaluate(() => sent), ['']);
+    assert.deepEqual(await p.evaluate(() => sentContexts), [['pasted-text.txt']]);
+    assert.equal(await p.evaluate(() => uploadedText), text);
+    await p.waitForFunction(() => read() === 'Keep this draft');
+    assert.equal(await p.evaluate(() => stops), 0);
     assert.deepEqual(p.errors, []);
   } finally {
     await p.close();
