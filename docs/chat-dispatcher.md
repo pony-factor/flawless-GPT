@@ -32,7 +32,7 @@ An open PR, a closed-unmerged PR, or passing CI alone does not count as completi
 
 New prompts request a focused PR, the needed CI checks, and squash merge after completion. They leave automatic branch deletion and checkout cleanup to the existing workflow. The dispatcher verifies merges; the implementation chats perform the authorized repository changes and PR operations.
 
-Task prompts and merge follow-ups tell ChatGPT to override its default commit attribution and use the user's authorized GitHub account as the author of every new commit, including the final squash. Each commit message contains its title, a blank line, and the sole trailer `Co-authored-by: Flawless Pony <325217460+bulk@users.noreply.github.com>`. The PR description explains the changes separately.
+Task prompts and merge follow-ups ask workers to use the user's authorized GitHub account for branch commits and credit Flawless Pony in the trailer. For the final squash, workers use Sweetiebot's format: the PR title and number, summaries of substantive commits in order, and a block of contributor trailers separated by ten underscores. A native GitHub squash credits the PR opener as Git author. If the opener differs from the verified human author of the source commits, the squash credits that human in a `Co-authored-by` trailer. Workers submit the headline and body explicitly and verify the resulting commit before reporting completion.
 
 ## GitHub comment policy
 
