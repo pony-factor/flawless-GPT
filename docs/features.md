@@ -20,7 +20,7 @@ The extension:
   preference to restore native horizontal overflow;
 - shows the conversation Refresh view button by default, with a ChatGPT Display
   switch to hide it without affecting conversation recovery;
-- optionally displays one dot per completed minute beneath the work-duration cannon instead of its minute counter (ChatGPT settings; off by default);
+- optionally displays one dot per completed minute beside the work-duration cannon instead of its minute counter (ChatGPT settings; off by default);
 - strips UTM tracking parameters from links shown by ChatGPT by default;
 - can skip ChatGPT's external-site warning and dismiss its history rate-limit
   modal independently;
@@ -47,15 +47,27 @@ The dashboard appears on the ChatGPT new-chat page. Configure public GitHub acco
 | Repository pins | Use Pin on a repository, then reorder or remove pins in settings. |
 | Pinned issues | Add a GitHub issue URL under Dashboard → Pinned issues, optionally give it a label, and reorder it. Up to 24 unique issues are supported. Pull request URLs are not issue URLs for this control. These are local shortcuts, not changes to GitHub issues. |
 | Highlights | Add an HTTP(S) webpage under Dashboard → Highlights. Edit its display title, refresh its preview, reorder it, or remove it. Preview cards use fetched metadata and available artwork, falling back when a site cannot supply a preview. |
-| Dashboard colors | Independently customize light/dark accents and links to repositories, owners, pinned issues and search overrides; restore defaults individually or together. |
-| YouTube / Wooten link search | The Dashboard settings expose separate launcher switches. These are distinct from repository search. |
+| Dashboard colors | Under Personalization in Full settings (Dashboard in the popup), customize light/dark accents and links to repositories, owners, pinned issues, and search overrides. Enter a six-digit HEX value or use the color picker; restore defaults individually or together. |
+| YouTube / Wooten link search | The Dashboard settings expose separate launcher switches. YouTube search is enabled by default; WootenLink reference search is optional. These are distinct from repository search. |
+| Bulk merge | The sorting-icon button in the dashboard header opens Chat Dispatcher in a new tab. Disable **Show Bulk merge button** to hide only the shortcut. See the [dispatcher guide](chat-dispatcher.md) for the actual task and merge workflow. |
 
 Highlights fetch remote content to construct previews. HTTPS is included in the extension's host permissions; HTTP may need an additional site permission. A missing preview does not imply that a website is unavailable in a normal browser tab. Private repository visibility depends on the configured GitHub credentials.
 
+Account columns can be hidden or reordered. The repository search field and repository total have independent visibility controls. Custom repository overrides are opt-in and are verified against GitHub before saving; they do not change the normal account rankings. Private repositories have a visibility indicator. Unpinned ranking weights recent GitHub activity (60%), dashboard opening frequency (27%), and recency of dashboard use (13%); local usage history stays in the browser. See [ranking and pins](../README.md#ranking) for more details.
+
+**Open clipboard URL** opens recognized web or local `file:///` URLs in the current tab; otherwise, it searches the clipboard text using the browser's default search engine. Local files require the browser's Allow access to file URLs permission. The extension does not upload those files.
+
 Implementation: [dashboard scripts](../js/dashboard/), [dashboard styles](../css/dashboard/), [settings](../js/settings/).
+
+## Accounts and personalization
+
+Use the GitHub settings to configure public accounts, fine-grained tokens, or Connect GitHub through the Flawless Pony GitHub App. Accounts and token entries can be reordered or removed; the browser vault encrypts token values and retains them across normal extension reloads. See [GitHub App login](../README.md#github-app-login), [token storage](../README.md#token-storage), and [updating an unpacked installation](../README.md#updating-an-unpacked-installation) for setup and security boundaries.
+
+In Full settings, Personalization contains **Web commit guidance**, which synchronizes with the signed-in ChatGPT account's Custom Instructions while a ChatGPT tab is open. The existing account instructions take precedence on first sync; later edits synchronize in either direction. This does not alter local Git configuration or commit signing. See [web commit personalization](../README.md#web-commit-personalization). Personalization also contains Chat bar colors and Dashboard colors; the color settings are local and update open pages.
 
 ## Composer and conversation
 
+- **Fresh-chat drafts:** on supported new-chat and Project routes, Flawless clears unintended restored text during startup, while protecting deliberate edits, prefilled prompts, attachments, and existing conversations.
 - **Auto-focus composer:** focuses the input when the supported chat layout is ready. Turn it off if it conflicts with your navigation habits.
 - **Preserve scroll position on send:** opt in to keeping your reading position when submitting rather than automatically following the new turn.
 - **Composer placeholder and colors:** customize the empty input text and individual color roles, including a separate input outline, in ChatGPT settings. Unset color overrides follow the native theme.
@@ -66,7 +78,45 @@ Implementation: [dashboard scripts](../js/dashboard/), [dashboard styles](../css
 - **Temporary Chat:** the inline toolbar button invokes ChatGPT's own mode on the new-chat page; it does not convert an existing conversation or change ChatGPT's retention rules.
 - **Reasoning controls:** the high-thinking policy and one-shot Extra High send use the native model and effort controls where supported. The policy recognizes available GPT versions rather than relying on a fixed model name. The extension cannot grant access to a model or reasoning level not offered by ChatGPT.
 
-Display preferences cover wrapping long messages and code, compact headings, model controls, chat timestamps, share labels, the work-duration indicator, and optional notices and promotions. Hiding a control is not the same as disabling a server feature. In particular, disabling manual Search hides the manual selection UI, not all web requests or automatic search.
+### Display and interaction preferences
+
+Use the ChatGPT settings to configure the following independently. Hiding a control is not the same as disabling a server feature.
+
+| Preference | Effect |
+| --- | --- |
+| Wrap long responses | Wraps long text, links, and code rather than scrolling horizontally. |
+| Compact new-chat header | Hides the welcome heading and reclaims space. |
+| Hide new-chat composer bar | Hides the dashboard input bar without deleting the draft or hiding existing conversation composers. |
+| Hide microphone and voice buttons | Hides dictation and Start Voice controls. |
+| Block voice popups | Hides recognized voice-mode promotional prompts. |
+| Disable Work mode | Prevents selecting Work and returns an available Work selector to Chat. |
+| Disable manual web browsing mode | Hides and blocks manual Search selection, not automatic search or network access. |
+| Hide Share label | Removes the text label, not the sharing action. |
+| Hide model and thinking controls | Hides the controls without disabling automatic High selection. |
+| Hide in-chat dates and times | Hides message date and time labels, not sidebar creation ages. |
+| Show work duration as dots | Replaces the numeric minute display beside the cannon with one dot per completed minute; the exact duration remains available on hover. |
+| Hide banners above the chat input | Hides recognized notice banners above the composer. |
+| Hide new-chat suggestions | Hides suggested actions such as Create an image and Search the web. |
+| Hide usage remaining card | Hides the usage popup, including its reset and credit details. |
+| Hide upgrade promotions | Hides subscription upsells without hiding messages or plan controls. |
+| Hide scheduled-task recommendations | Hides recommendation cards on the Scheduled page, not actual tasks. |
+| Hide conversation feedback prompt | Hides the conversation helpfulness prompt. |
+| Hide “ChatGPT can make mistakes” notice | Hides the disclaimer below the composer. |
+| Hide Cookie preferences link | Hides the footer link. |
+| Block ChatGPT desktop notifications | Blocks all website notifications from chatgpt.com, including response completion alerts. Turning it off restores the prior browser preference; it does not control the native app. |
+| Dismiss history rate-limit modal | Hides the known history modal and restores scrolling; server rate limits still apply. |
+
+Chat bar colors independently cover the background, border, input outline, focus ring, text, caret, placeholder, selection, toolbar, send/stop buttons, and attachments. Reset individual choices or restore the native theme. See [chat bar colors](../README.md#chat-bar-colors).
+
+### Navigation and recovery
+
+Chat history entries show compact creation ages (for example, `2d` or `2mo`); chats less than a day old show a 🆕 icon. Hover to see the absolute date. Flawless also adds its mascot to supported new-chat navigation controls and styles recognized loading and conversation-error states.
+
+The optional visibility switch for **Refresh view** controls the bottom-left in-place refresh button (shown by default), not automatic recovery. Refresh requests avoid active responses and are spaced at least 30 seconds apart. Automatic missing-answer recovery makes at most three saved-conversation reads per group of broken turns, skips hidden or offline tabs, and honors server cooldowns. It cannot bypass server rate limits. See the [README recovery notes](../README.md#updating-an-unpacked-installation) for details.
+
+### Chat dispatcher
+
+Open Chat Dispatcher from ChatGPT settings or the dashboard Bulk merge shortcut. The optional Project URL selects the destination for new worker pools and replacement chats; existing pools keep their original destination. The dispatcher reuses ten chats and advances slots only after the required verified completion and merge checks. See the [chat dispatcher guide](chat-dispatcher.md) for task imports, Start/Pause, and safety checks.
 
 ## Links, copying and previews
 
@@ -74,7 +124,9 @@ Use the Links and Copy & formatting preferences independently. Copied-text forma
 
 External links can open in a new tab or via an adjacent split-view button. Browser-native split view is preferred when available; the embedded fallback depends on the destination allowing framing. GitHub's API-backed fallback is read-only and requires appropriate credentials for private content. Source-image recovery and conversation recovery cannot bypass expired credentials, access controls, or server limits.
 
-If a link preview fails, use the ordinary browser navigation action. Hiding external-link arrows affects presentation, not the existence of the underlying links.
+**Skip external-site warning** can confirm ChatGPT's recognized external-site dialog automatically. The beside-chat button is independent of normal link clicks; select the left or right side in settings. The GitHub fallback supports repositories, files, directories, branches, tags, issues, pull requests and diffs, commits, releases, workflow runs, and Discussions where credentials permit. Use its Back/Forward, parent-directory, Copy link, or Open in new tab actions as needed. See [GitHub sidebar browsing](../README.md#browsing-github-pages-inside-the-sidebar).
+
+Flawless also attempts to recover unavailable source images and resolve supported citation destinations; it cannot override expired links or access restrictions. If a link preview fails, use the ordinary browser navigation action. Hiding external-link arrows affects presentation, not the existence of the underlying links.
 
 ## Research and launchers
 
@@ -82,7 +134,9 @@ The homepage research telescope selects Deep Research in the current composer an
 
 The allowance tracker reads ChatGPT's observed quota. Homepage and research-composer visibility, counts, reset countdowns and optional pies are independently configurable. Estimated scales are not actual account limits. For a completed report, the optional native research publisher imports Markdown to a locally linked Git repository; see the [publisher setup](../README.md#deep-research-publisher) before enabling it.
 
-The optional Spellcheck Only launcher accepts custom artwork through settings. The optional 2048 launcher provides a local game. Neither is needed for the GitHub dashboard.
+The optional Spellcheck Only launcher appears beside the new-chat composer. Its custom image setting accepts PNG, JPEG, WebP, or GIF files up to 1 MB and supports restoring the default artwork. Custom images stay in local browser storage, are not uploaded or synced, and survive ordinary updates.
+
+The optional 2048 launcher opens a local game from the dashboard footer, with keyboard controls, score, undo, and restart. Neither launcher is needed for the GitHub dashboard.
 
 ## Troubleshooting
 
@@ -96,6 +150,10 @@ The optional Spellcheck Only launcher accepts custom artwork through settings. T
 | Report publishing fails | Check the linked repository, native host registration, Git access and destination branch; retry only after reviewing the displayed error. |
 
 Flawless uses the native browser profile and existing ChatGPT UI. Browser differences, ChatGPT layout changes, site permissions, and network failures can affect features independently. Report reproducible failures with the browser/version, extension version, route, feature preference, and sanitized error details; never include tokens or private chat contents.
+
+## GitHub page enhancements
+
+Flawless hides the empty About placeholder (“No description, website, or topics provided.”) on supported repository pages, without altering repository metadata or populated About sections.
 
 ### GitHub profile shortcut
 
