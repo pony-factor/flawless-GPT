@@ -133,9 +133,6 @@
               <small>Shows the sorting-icon shortcut to Chat Dispatcher in the repository dashboard header.</small>
             </span>
           </label>
-          <label for="chat-dispatcher-project-url">Chat Dispatcher Project (optional)</label>
-          <input id="chat-dispatcher-project-url" type="url" placeholder="https://chatgpt.com/g/g-p-…/project" aria-describedby="chat-dispatcher-project-help" autocomplete="off" spellcheck="false" />
-          <p id="chat-dispatcher-project-help" class="help">Paste an existing ChatGPT Project's URL for new worker pools and their replacement chats. Leave blank for ordinary chats. Existing pools keep their original destination.</p>
           <label class="preference">
             <input id="show-wooten-link-search" type="checkbox" />
             <span>
@@ -175,23 +172,6 @@
         </fieldset>
 
         <hr class="section-divider" />
-        <fieldset id="dashboard-color-settings" aria-label="Dashboard color settings">
-          <legend>Dashboard colors</legend>
-          <p class="help">Set dashboard accents and link colors separately for light and dark modes. Choose a swatch or enter any six-digit HEX value (with or without #). Repository and search-override links inherit the accent unless customized; owner names and pinned issue titles retain their native colors by default. Default restores the inherited color; changes apply to open dashboards.</p>
-          <div id="dashboard-color-grid" class="composer-color-grid"></div>
-          <button id="dashboard-color-reset" type="button" class="secondary">Restore dashboard colors</button>
-        </fieldset>
-
-        <hr class="section-divider" />
-        <fieldset>
-          <legend>Pinned repositories</legend>
-          <p class="help">
-            Pin repositories from the ChatGPT dashboard. Drag pins here to reorder them, or use the arrow buttons.
-          </p>
-          <div id="pinned-repositories" class="pinned-repositories"></div>
-        </fieldset>
-
-        <hr class="section-divider" />
         <fieldset id="pinned-issues-settings">
           <legend>Pinned issues</legend>
           <p class="help">Pin GitHub issues below repositories. Use the GitHub issue title or enter a custom label.</p>
@@ -212,6 +192,15 @@
           </div>
           <p id="highlighted-pages-status" class="help highlighted-pages-status" role="status" aria-live="polite"></p>
           <div id="highlighted-pages-list" class="highlighted-pages-settings-list"></div>
+        </fieldset>
+
+        <hr class="section-divider" />
+        <fieldset>
+          <legend>Pinned repositories</legend>
+          <p class="help">
+            Pin repositories from the ChatGPT dashboard. Drag pins here to reorder them, or use the arrow buttons.
+          </p>
+          <div id="pinned-repositories" class="pinned-repositories"></div>
         </fieldset>
         </section>
 
@@ -235,6 +224,14 @@
           <p class="help">* Inherited preview: ChatGPT theme color when readable, or for the clipboard paste button, your toolbar color choices. Inherited colors are not additional overrides. Clipboard paste colors follow toolbar overrides until customized separately.</p>
            <div id="composer-color-grid" class="composer-color-grid"></div>
           <button id="composer-color-reset" type="button" class="secondary">Restore ChatGPT colors</button>
+        </fieldset>
+
+        <hr class="section-divider" />
+        <fieldset id="dashboard-color-settings" aria-label="Dashboard color settings">
+          <legend>Dashboard colors</legend>
+          <p class="help">Set dashboard accents and link colors separately for light and dark modes. Choose a swatch or enter any six-digit HEX value (with or without #). Repository and search-override links inherit the accent unless customized; owner names and pinned issue titles retain their native colors by default. Default restores the inherited color; changes apply to open dashboards.</p>
+          <div id="dashboard-color-grid" class="composer-color-grid"></div>
+          <button id="dashboard-color-reset" type="button" class="secondary">Restore dashboard colors</button>
         </fieldset>
         </section>
 
@@ -333,8 +330,16 @@
 
         <section id="settings-panel-chatgpt" class="standalone-settings-panel" role="tabpanel" aria-labelledby="settings-tab-chatgpt" hidden>
 
+        <fieldset id="chat-dispatcher-settings" class="standalone-first-fieldset" aria-label="Chat Dispatcher settings">
+          <legend>Chat Dispatcher</legend>
           <p class="help"><a id="open-chat-dispatcher" href="chat-dispatcher.html" target="_blank" rel="noopener noreferrer">Open chat dispatcher</a> — reuse ten chats and advance only after verified squash merges.</p>
-        <fieldset id="chatgpt-interaction-settings" class="standalone-first-fieldset" aria-label="Chat interaction settings">
+          <label for="chat-dispatcher-project-url">Chat Dispatcher Project (optional)</label>
+          <input id="chat-dispatcher-project-url" type="url" placeholder="https://chatgpt.com/g/g-p-…/project" aria-describedby="chat-dispatcher-project-help" autocomplete="off" spellcheck="false" />
+          <p id="chat-dispatcher-project-help" class="help">Paste an existing ChatGPT Project's URL for new worker pools and their replacement chats. Leave blank for ordinary chats. Existing pools keep their original destination.</p>
+        </fieldset>
+
+        <hr class="section-divider" />
+        <fieldset id="chatgpt-interaction-settings" aria-label="Chat interaction settings">
           <legend>Interaction</legend>
           <label for="composer-placeholder">Composer placeholder</label>
           <input id="composer-placeholder" type="text" placeholder="For example, Dash" aria-describedby="composer-placeholder-help" />
