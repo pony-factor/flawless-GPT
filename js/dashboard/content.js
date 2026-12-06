@@ -397,6 +397,9 @@
     );
     pin.title = isPinned ? "Unpin repository" : "Pin repository";
     pin.addEventListener("click", async () => {
+      // Keep empty search results open while the pin button is disabled and
+      // the storage change rebuilds the dashboard.
+      if (includeOwner) item.closest(".ghrc-search-area")?.querySelector(".ghrc-search input")?.focus({ preventScroll: true });
       pin.disabled = true;
       try {
         await toggleRepositoryPin(repository.fullName);
@@ -720,7 +723,10 @@
       const render = (focused = searchArea.contains(document.activeElement)) => {
         renderSearchResults(results, searchRepositories, search.value, pinnedRepositories, externalPins, focused);
       };
-      search.addEventListener("focus", () => render(true));
+      search.addEventListener("focus", () => {
+        // Returning from a result must not replace the clicked row.
+        if (results.hidden) render(true);
+      });
       search.addEventListener("input", () => {
         repositorySearchQuery = search.value;
         render(true);
@@ -730,12 +736,19 @@
           render(false);
         }
       });
-      search.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") {
+      // Some platforms do not focus links or buttons on pointer activation.
+      // Focus the result before the input blurs so its click can still run.
+      results.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) return;
+        event.target.closest("a, button")?.focus({ preventScroll: true });
+      });
+      searchArea.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && (event.target === search || results.contains(event.target))) {
           search.value = "";
           repositorySearchQuery = "";
+          const active = document.activeElement;
           render(false);
-          search.blur();
+          active?.blur();
         }
       });
       searchArea.append(controls);
@@ -1400,6 +1413,7 @@
       || changes.personalRepositoryColumnTitle
       || changes.showWootenLinkSearch
     ) {
+      restoreRepositorySearchFocus ||= Boolean(document.activeElement?.closest(`#${WIDGET_ID} .ghrc-search-area`));
       repositoryRequest = null;
       document.getElementById(WIDGET_ID)?.remove();
       scheduleMount();
