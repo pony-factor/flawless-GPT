@@ -243,10 +243,15 @@
     return { ok: false, reason: 'Unknown review decision.' };
   }
 
-  const adapter = { snapshot, idle, nativeSend, prepare, commit, review, isAlive: () => { try { return Boolean(chrome.runtime.getManifest()); } catch { return false; } } };
+  let stopped = false;
+  function runtimeAlive() {
+    try { return Boolean(chrome.runtime.getManifest()); } catch { return false; }
+  }
+  const invalidated = error => /extension context invalidated/i.test(error?.message || '');
+  const adapter = { snapshot, idle, nativeSend, prepare, commit, review, isAlive: () => !stopped && runtimeAlive() };
   globalThis.__ghrcChatDispatcherAdapter = adapter;
   const onMessage = (message, sender, respond) => {
-    if (context && !context.active()) return;
+    if (!adapter.isAlive() || (context && !context.active())) return;
     if (sender.id !== chrome.runtime.id) return;
     const operation = message?.type === 'ghrc-chat-dispatcher:snapshot' ? Promise.resolve(snapshot())
       : message?.type === 'ghrc-chat-dispatcher:prepare' ? prepare(message)
@@ -257,11 +262,37 @@
     return true;
   };
   chrome.runtime.onMessage.addListener(onMessage);
-  const observer = new MutationObserver(() => {
+  function stopDispatcher() {
+    if (stopped) return;
+    stopped = true;
+    observer.disconnect();
     clearTimeout(wakeTimer);
-    wakeTimer = setTimeout(() => { snapshot(); chrome.runtime.sendMessage({ type: 'ghrc-chat-dispatcher:wake' }).catch(() => {}); }, 1700);
+    // Chrome may already have removed the listener when the context died.
+    if (!runtimeAlive()) return;
+    try { chrome.runtime.onMessage.removeListener(onMessage); }
+    catch (error) { if (!invalidated(error) && runtimeAlive()) throw error; }
+  }
+  function canWake() {
+    if (!adapter.isAlive() || (context && !context.active())) {
+      stopDispatcher();
+      return false;
+    }
+    return true;
+  }
+  function handleWakeError(error) {
+    if (invalidated(error) || !runtimeAlive()) stopDispatcher();
+  }
+  const observer = new MutationObserver(() => {
+    if (!canWake()) return;
+    clearTimeout(wakeTimer);
+    wakeTimer = setTimeout(() => {
+      if (!canWake()) return;
+      snapshot();
+      try { chrome.runtime.sendMessage({ type: 'ghrc-chat-dispatcher:wake' }).catch(handleWakeError); }
+      catch (error) { handleWakeError(error); }
+    }, 1700);
   });
   observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'data-state', 'data-message-status', 'aria-busy', HOMEPAGE_BOOT_ATTR] });
-  context?.onStop(() => { observer.disconnect(); clearTimeout(wakeTimer); chrome.runtime.onMessage.removeListener(onMessage); });
+  context?.onStop(stopDispatcher);
   snapshot();
 })();

@@ -1,0 +1,111 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const source = fs.readFileSync(path.join(__dirname, "../js/composer/chat-dispatcher.js"), "utf8");
+
+function fixture() {
+  let alive = true;
+  let observer;
+  let stop;
+  let disconnected = 0;
+  let sends = 0;
+  let removed = 0;
+  let send = () => Promise.resolve();
+  const timers = new Map();
+  let nextTimer = 0;
+  const sandbox = {
+    location: { href: "https://chatgpt.com/" },
+    document: {
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      documentElement: { hasAttribute: () => false },
+    },
+    __ghrcExtensionContext: { active: () => true, onStop: callback => { stop = callback; } },
+    chrome: { runtime: {
+      id: "extension",
+      getManifest() { if (!alive) throw new Error("Extension context invalidated."); return {}; },
+      onMessage: { addListener() {}, removeListener() { removed++; } },
+      sendMessage(message) { sends++; assert.equal(message.type, "ghrc-chat-dispatcher:wake"); return send(); },
+    } },
+    MutationObserver: class {
+      constructor(callback) { observer = callback; }
+      observe() {}
+      disconnect() { disconnected++; }
+    },
+    setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
+    clearTimeout(id) { timers.delete(id); },
+  };
+  vm.runInNewContext(source, sandbox);
+  return {
+    mutate: () => observer(),
+    fire() { const pending = [...timers.values()]; timers.clear(); for (const callback of pending) callback(); },
+    invalidate() { alive = false; },
+    setSend(callback) { send = callback; },
+    stop: () => stop(),
+    get pending() { return timers.size; },
+    get disconnected() { return disconnected; },
+    get sends() { return sends; },
+    get removed() { return removed; },
+    get alive() { return sandbox.__ghrcChatDispatcherAdapter.isAlive(); },
+  };
+}
+
+test("a live dispatcher debounces mutations and sends its wake", () => {
+  const f = fixture();
+  f.mutate(); f.mutate();
+  assert.equal(f.pending, 1);
+  f.fire();
+  assert.equal(f.sends, 1);
+  assert.equal(f.disconnected, 0);
+});
+
+test("invalidation after scheduling cancels wake and stops observing", () => {
+  const f = fixture();
+  f.mutate(); f.invalidate(); f.fire(); f.mutate();
+  assert.equal(f.sends, 0);
+  assert.equal(f.disconnected, 1);
+  assert.equal(f.pending, 0);
+  assert.equal(f.alive, false);
+});
+
+test("synchronous runtime invalidation during wake is contained", () => {
+  const f = fixture();
+  f.setSend(() => { throw new Error("Extension context invalidated."); });
+  f.mutate(); f.fire(); f.mutate();
+  assert.equal(f.sends, 1);
+  assert.equal(f.disconnected, 1);
+  assert.equal(f.pending, 0);
+  assert.equal(f.alive, false);
+});
+
+test("asynchronous runtime invalidation during wake is contained", async () => {
+  const f = fixture();
+  f.setSend(() => Promise.reject(new Error("Extension context invalidated.")));
+  f.mutate(); f.fire();
+  await Promise.resolve();
+  f.mutate();
+  assert.equal(f.disconnected, 1);
+  assert.equal(f.pending, 0);
+  assert.equal(f.alive, false);
+});
+
+test("ordinary rejected wake does not stop a live dispatcher", async () => {
+  const f = fixture();
+  f.setSend(() => Promise.reject(new Error("No receiver")));
+  f.mutate(); f.fire();
+  await Promise.resolve();
+  assert.equal(f.disconnected, 0);
+  assert.equal(f.alive, true);
+});
+
+test("shared lifecycle cleanup cancels pending wake and removes listener once", () => {
+  const f = fixture();
+  f.mutate(); f.stop(); f.stop(); f.fire(); f.mutate();
+  assert.equal(f.pending, 0);
+  assert.equal(f.sends, 0);
+  assert.equal(f.removed, 1);
+  assert.equal(f.disconnected, 1);
+});
