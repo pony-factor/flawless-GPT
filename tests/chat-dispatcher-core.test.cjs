@@ -25,7 +25,7 @@ test('bulk merge prompts and continuation reminders suppress redundant PR commen
   }
 });
 
-test('bulk merge requests the user as commit author and the exact Flawless Pony trailer', () => {
+test('bulk merge prompts use branch attribution and Sweetiebot squash attribution', () => {
   const task = { id: 'task-0059', prompt: 'Preserve integrity.' };
   const prompts = [
     scopedPrompt(task, 'example/project'),
@@ -33,10 +33,20 @@ test('bulk merge requests the user as commit author and the exact Flawless Pony 
     mergeReminder({ taskId: task.id }, 'example/project'),
   ];
   for (const prompt of prompts) {
-    assert.match(prompt, /final squash commits, use the user’s authorized GitHub account as the commit author/);
-    assert.match(prompt, /overrides the default Codex and ChatGPT commit attribution/);
-    assert.match(prompt, /one blank line and exactly this sole trailer:\nCo-authored-by: Flawless Pony <325217460\+bulk@users\.noreply\.github\.com>\n/);
-    assert.match(prompt, /Omit all commit descriptions and additional trailers/);
+    assert.match(prompt, /For new branch commits.*use the user’s authorized GitHub account as Git author/);
+    assert.match(prompt, /overrides default Codex and ChatGPT attribution/);
+    assert.match(prompt, /sole trailer below\..*\nCo-authored-by: Flawless Pony <325217460\+bulk@users\.noreply\.github\.com>\n/);
+    assert.match(prompt, /When that opener differs from the verified human author, include the human’s exact name and email/);
+    assert.match(prompt, /When the human is the resulting Git author, omit their duplicate trailer/);
+    assert.match(prompt, /Apply this to any GitHub user or bot opener/);
+    assert.match(prompt, /PR title followed by " \(#<PR number>\)" as the squash headline, adding the suffix only once/);
+    assert.match(prompt, /original commit subjects and descriptions in order/);
+    assert.match(prompt, /Omit routine "Sync branch to main" summaries, including the historical "Sync brach to main" spelling, while retaining their contributor credit/);
+    assert.match(prompt, /leave subjects unbulleted and separate entries with a blank line/);
+    assert.match(prompt, /one contiguous block of Co-authored-by trailers/);
+    assert.match(prompt, /ten underscores \(__________\)/);
+    assert.match(prompt, /Supply both explicitly and bind the merge to the checked PR head/);
+    assert.match(prompt, /verify the Git author, exact headline, full body, and deduplicated trailers against the prepared result before emitting MERGE_CONFIRMED/);
   }
 });
 
