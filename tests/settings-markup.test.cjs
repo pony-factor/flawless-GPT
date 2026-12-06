@@ -65,3 +65,12 @@ test("dashboard colors and Chat Dispatcher controls live in their respective set
   assert.match(dispatcher[1], /id="chat-dispatcher-project-url"/);
   assert.match(dispatcher[1], /id="chat-dispatcher-project-help"/);
 });
+
+test("dashboard settings place pinned issues and highlights above pinned repositories", () => {
+  const html = fs.readFileSync(path.join(root, "options.html"), "utf8");
+  const dashboard = html.match(/<section id="settings-panel-dashboard"[^>]*>([\s\S]*?)<\/section>/)[1];
+  const issues = dashboard.indexOf("<legend>Pinned issues</legend>");
+  const highlights = dashboard.indexOf("<legend>Highlights</legend>");
+  const repositories = dashboard.indexOf("<legend>Pinned repositories</legend>");
+  assert.ok(issues >= 0 && issues < highlights && highlights < repositories);
+});
