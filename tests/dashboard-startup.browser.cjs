@@ -35,7 +35,18 @@ test("cached dashboard controls and highlights mount before the host page finish
   fs.writeFileSync(path.join(extension, workerScript), `
     chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (message.type === "load-repositories") {
-        const respond = () => reply({ok:true,mode:"public",ownerOrder:["octo"],repositories:[{name:"example",fullName:"octo/example",url:"https://github.com/octo/example",pushedAt:new Date().toISOString(),owner:{login:"octo",type:"User",displayName:"Octo",avatarUrl:""}}]});
+        const respond = () => {
+          const repository = (owner, name, type) => ({
+            name, fullName: owner + "/" + name, url: "https://github.com/" + owner + "/" + name,
+            pushedAt: new Date().toISOString(), owner: {login: owner, type, displayName: owner, avatarUrl: ""},
+          });
+          const local = repository("octo", "example", "User");
+          const external = repository("external", "project", "Organization");
+          const other = repository("external", "other", "Organization");
+          reply({ok:true,mode:"public",ownerOrder:globalThis.includeExternalOwner ? ["octo","external"] : ["octo"],
+            repositories:globalThis.includeExternalOwner ? [local,other] : [local],
+            searchRepositories:[local,external,other]});
+        };
         if (globalThis.repositoriesReleased) {
           respond();
           return;
@@ -260,6 +271,33 @@ test("cached dashboard controls and highlights mount before the host page finish
       !document.documentElement.style.getPropertyValue("--ghrc-dashboard-link-light"));
     assert.deepEqual(await linkColors(), defaultColors);
     assert.deepEqual(errors, []);
+
+    const repoSearch = widget.locator(".ghrc-search input");
+    const searchResults = widget.locator(".ghrc-search-results");
+    const externalPin = searchResults.getByRole("button", { name: "Pin external/project", exact: true });
+    await repoSearch.fill("external/project");
+    await externalPin.click();
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    await repoSearch.press("Escape");
+    await searchResults.waitFor({ state: "hidden" });
+    await repoSearch.click();
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    assert.equal(await repoSearch.inputValue(), "");
+    assert.equal(await searchResults.locator(".ghrc-repository").count(), 1);
+    assert.equal(await widget.locator(".ghrc-owner-column").count(), 1);
+    await repoSearch.press("Escape");
+    await searchResults.waitFor({ state: "hidden" });
+    await worker.evaluate(async () => {
+      globalThis.includeExternalOwner = true;
+      await chrome.storage.local.set({ ownerOrder: ["octo", "external"] });
+    });
+    const externalColumn = widget.locator('.ghrc-owner-column[aria-label="external repositories"]');
+    await externalColumn.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    await repoSearch.click();
+    await searchResults.waitFor({ state: "hidden" });
+    await repoSearch.fill("external/project");
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    await repoSearch.press("Escape");
 
     await page.route("https://wooten.link/", route => route.fulfill({ body: "WootenLink" }));
     await Promise.all([
