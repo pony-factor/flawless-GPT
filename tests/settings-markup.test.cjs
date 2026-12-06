@@ -42,3 +42,26 @@ test("both settings pages expose the queue height percentage control", () => {
     assert.match(html, /id="message-queue-max-height-help"/);
   }
 });
+
+test("dashboard colors and Chat Dispatcher controls live in their respective settings tabs", () => {
+  const html = fs.readFileSync(path.join(root, "options.html"), "utf8");
+  const panel = (id) => {
+    const start = html.indexOf(`<section id="settings-panel-${id}"`);
+    assert.notEqual(start, -1);
+    return html.slice(start, html.indexOf("</section>", start));
+  };
+  const dashboard = panel("dashboard");
+  const personalization = panel("personalization");
+  const chatgpt = panel("chatgpt");
+  assert.match(personalization, /id="dashboard-color-settings"/);
+  assert.match(personalization, /id="dashboard-color-grid"/);
+  assert.match(personalization, /id="dashboard-color-reset"/);
+  assert.doesNotMatch(dashboard, /id="dashboard-color-settings"|id="chat-dispatcher-project-url"/);
+  assert.match(dashboard, /id="show-bulk-merge-button"/);
+  const dispatcher = chatgpt.match(/<fieldset id="chat-dispatcher-settings"[^>]*>([\s\S]*?)<\/fieldset>/);
+  assert.ok(dispatcher);
+  assert.match(dispatcher[1], /<legend>Chat Dispatcher<\/legend>/);
+  assert.match(dispatcher[1], /id="open-chat-dispatcher"/);
+  assert.match(dispatcher[1], /id="chat-dispatcher-project-url"/);
+  assert.match(dispatcher[1], /id="chat-dispatcher-project-help"/);
+});
