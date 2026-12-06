@@ -4,6 +4,39 @@ Flawless is an unpacked Chromium Manifest V3 extension for ChatGPT and GitHub. I
 
 For initial installation, credentials, and research publishing setup, see the [README](../README.md). For automated multi-chat implementation tasks, see the [chat dispatcher guide](chat-dispatcher.md).
 
+## Feature overview
+
+The extension:
+
+- shows seven ranked repositories in each account column;
+- labels account columns with their GitHub profile display names;
+- starts with no accounts configured, so every installation is personal to its
+  user;
+- loads public repositories for any configured GitHub users or organizations;
+- can independently hide the repository search bar or repository total;
+- optionally hides the dictation microphone, compacts the new-chat heading (enabled
+  by default), or disables ChatGPT Work mode and manual web Search mode;
+- wraps long ChatGPT response text, links, and code by default, with a Display
+  preference to restore native horizontal overflow;
+- shows the conversation Refresh view button by default, with a ChatGPT Display
+  switch to hide it without affecting conversation recovery;
+- optionally displays one dot per completed minute beneath the work-duration cannon instead of its minute counter (ChatGPT settings; off by default);
+- strips UTM tracking parameters from links shown by ChatGPT by default;
+- can skip ChatGPT's external-site warning and dismiss its history rate-limit
+  modal independently;
+- hides ChatGPT's usage remaining / credits card by default;
+- offers an opt-in, Sweetiebot-style 12px pie for Deep Research; the counter defaults to full research only and can switch to full + lightweight when both quotas are reported. The pie uses a reported limit or an optional user-configured maximum, falling back to an explicitly labeled estimated scale of 25 or 250. Colors inherit Chat bar preferences;
+- hides promotional ChatGPT plan-upgrade banners such as the Astra Pro upsell by default, without removing conversation content;
+- queues follow-up messages locally while ChatGPT is responding, keeps them editable and reorderable, and sends them FIFO only after the active response fully completes;
+- adds columns for any other GitHub accounts the connected tokens can access;
+- pins important repositories at the top of their user or organization column;
+- searches across every loaded repository, with an optional **+ Custom repo** button
+  to add or remove specific `owner/repository` search overrides even when the
+  normal index misses them (GitHub access is verified before saving; overrides
+  are stored locally and do not affect dashboard account rankings); and
+- combines recent repository activity with locally tracked opening frequency to
+  personalize the order.
+
 ## Dashboard
 
 The dashboard appears on the ChatGPT new-chat page. Configure public GitHub accounts, connect GitHub, or add tokens before expecting repository results. Account names, visibility, and ordering are configurable; the grid has controls for accounts per row and accounts per page. Repository pins take precedence over the normal activity ranking.
