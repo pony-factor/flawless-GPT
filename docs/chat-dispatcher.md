@@ -13,7 +13,7 @@ In Flawless settings or the popup, directly below **Show Bulk merge button**, pa
 
 The dashboard displays the full artwork once GitHub has verified every task's merge.
 
-Under **Other dispatcher sessions**, use the trash icon on the right of a paused session to remove its saved tasks and activity. Confirm the deletion when prompted. Running sessions must be paused first. Worker tabs, ChatGPT conversations, and other sessions are left untouched. Export a session before deleting it if you need its history.
+Under **Other dispatcher sessions**, select a saved session to switch to it in the current tab. **Open another dispatcher** still opens a new tab. Use the trash icon on the right of a paused session to remove its saved tasks and activity. Confirm the deletion when prompted. Running sessions must be paused first. Worker tabs, ChatGPT conversations, and other sessions are left untouched. Export a session before deleting it if you need its history.
 **Pause** immediately prevents further submissions. Browser startup and extension updates leave the dispatcher paused. Closing the dashboard does not stop a running dispatcher; its extension worker and periodic alarm continue in the background.
 
 
