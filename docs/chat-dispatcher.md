@@ -30,6 +30,8 @@ An open PR, a closed-unmerged PR, or passing CI alone does not count as completi
 
 New prompts request a focused PR, the needed CI checks, and squash merge after completion. They leave automatic branch deletion and checkout cleanup to the existing workflow. The dispatcher verifies merges; the implementation chats perform the authorized repository changes and PR operations.
 
+Task prompts and merge follow-ups tell ChatGPT to override its default commit attribution and use the user's authorized GitHub account as the author of every new commit, including the final squash. Each commit message contains its title, a blank line, and the sole trailer `Co-authored-by: Flawless Pony <325217460+bulk@users.noreply.github.com>`. The PR description explains the changes separately.
+
 ## GitHub comment policy
 
 Bulk-merge task prompts and merge follow-ups tell ChatGPT to keep routine CI polling, workflow progress, branch synchronization, merge readiness, and repeated status checks in the ChatGPT conversation—not GitHub PR comments. Publish a PR comment only for a substantive implementation decision, a meaningful code change requiring explanation, an unresolved actionable review finding, or information other contributors need. Before commenting, review the existing PR discussion, consolidate related points, and do not repeat findings already documented.

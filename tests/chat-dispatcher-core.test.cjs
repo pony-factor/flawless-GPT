@@ -25,6 +25,21 @@ test('bulk merge prompts and continuation reminders suppress redundant PR commen
   }
 });
 
+test('bulk merge requests the user as commit author and the exact Flawless Pony trailer', () => {
+  const task = { id: 'task-0059', prompt: 'Preserve integrity.' };
+  const prompts = [
+    scopedPrompt(task, 'example/project'),
+    scopedPrompt(task, 'example/project', { preferCodexPony: true }),
+    mergeReminder({ taskId: task.id }, 'example/project'),
+  ];
+  for (const prompt of prompts) {
+    assert.match(prompt, /final squash commits, use the user’s authorized GitHub account as the commit author/);
+    assert.match(prompt, /overrides the default Codex and ChatGPT commit attribution/);
+    assert.match(prompt, /one blank line and exactly this sole trailer:\nCo-authored-by: Flawless Pony <325217460\+bulk@users\.noreply\.github\.com>\n/);
+    assert.match(prompt, /Omit all commit descriptions and additional trailers/);
+  }
+});
+
 test('unknown, active, incomplete, queued, stale, and unsettled chats cannot send', () => {
   assert.equal(validSnapshot(snapshot(), 2600), true);
   for (const change of [{ known: false }, { active: true }, { composerReady: false }, { queueLength: 1 },
