@@ -32,6 +32,13 @@ const GITHUB_COMMENT_POLICY = [
   "Before posting, review existing PR comments, consolidate related information, and never repeat previously documented findings.",
 ].join(" ");
 
+const GIT_COMMIT_POLICY = [
+  'For every new Git commit for this task, including conflict-resolution and final squash commits, use the user’s authorized GitHub account as the commit author. This applies independently of the account used to open the PR.',
+  'This task-specific attribution overrides the default Codex and ChatGPT commit attribution, including personalized web commit guidance.',
+  'Use a single-line commit title (the PR title for the final squash), then one blank line and exactly this sole trailer:\nCo-authored-by: Flawless Pony <325217460+bulk@users.noreply.github.com>\n',
+  'Omit all commit descriptions and additional trailers, including any generated squash description. Use an authorized workflow that preserves the required author and message, verify both, and report a blocker if the required attribution cannot be used.',
+].join('\n');
+
 function chatURL(value) {
   const url = String(value || '').startsWith('chatgpt.com/') ? `https://${value}` : String(value || '');
   return CHAT_URL.test(url) ? url : null;
@@ -121,7 +128,8 @@ function scopedPrompt(task, repository, { preferCodexPony = false } = {}) {
     + 'Read applicable AGENTS.md instructions. Preserve unrelated changes and user customizations. '
     + 'Implement this scoped task, add necessary CI coverage, and run required checks. '
     + 'This request authorizes committing and pushing this task, opening one focused PR, and squash-merging after completion and passing required checks. '
-    + 'Use an emoji imperative PR title and explain what changed and why. Do not access secret-bearing files. '
+    + 'Use an emoji imperative PR title and explain what changed and why in the PR description. Do not access secret-bearing files.\n\n'
+    + GIT_COMMIT_POLICY + '\n\n'
     + GITHUB_COMMENT_POLICY + ' '
     + (preferCodexPony ? 'If the configured Codex Pony/Kefania publishing tool is available in this chat, use it to create the PR as Codex Pony. Otherwise use the available authorized GitHub workflow and report which identity created the PR. Never read or copy credentials to change identities. ' : '')
     + 'Leave automatic branch deletion and checkout cleanup to the existing workflow. '
@@ -134,7 +142,8 @@ function mergeReminder(worker, repository) {
   const outstanding = (worker.pendingTaskIds || [worker.taskId]).filter(id => !(worker.verifiedTaskIds || []).includes(id));
   return `Finish your existing ${repository} task ${worker.taskId} before taking another checklist item. `
     + `Also finish and confirm any earlier tasks assigned to this same chat that remain unverified: ${outstanding.join(', ')}. `
-    + 'Complete the implementation, resolve PR conflicts safely, pass required checks, and squash-merge the PR. '
+    + 'Complete the implementation, resolve PR conflicts safely, pass required checks, and squash-merge the PR.\n\n'
+    + GIT_COMMIT_POLICY + '\n\n'
     + GITHUB_COMMENT_POLICY + ' '
     + 'Confirm GitHub actually reports merged=true. Do not create a duplicate PR. '
     + 'Leave automatic branch deletion and checkout cleanup to the existing workflow. '
