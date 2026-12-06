@@ -50,8 +50,6 @@ function render() {
     if (session.id === sessionId) continue;
     const link = el('a', `${session.repository} · ${session.paused ? 'Paused' : 'Running'} · ${session.merged}/${session.tasks} merged`);
     link.href = `chat-dispatcher.html?session=${encodeURIComponent(session.id)}`;
-    link.target = '_blank';
-    link.rel = 'noopener';
     const group = el('div', undefined, 'session-entry');
     const remove = el('button', undefined, 'session-delete');
     remove.type = 'button';

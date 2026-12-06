@@ -69,6 +69,43 @@ test('dispatcher dashboard exposes independent session navigation', () => {
   assert.match(page, /Open another dispatcher/);
 });
 
+test('switching dispatcher sessions uses the current tab without changing external links', async () => {
+  const { JSDOM } = require('jsdom');
+  const html = fs.readFileSync(path.join(root, 'chat-dispatcher.html'), 'utf8');
+  const script = fs.readFileSync(path.join(root, 'js/dispatcher/dashboard.js'), 'utf8');
+  const otherId = '33333333-3333-4333-8333-333333333333';
+  const dom = new JSDOM(html, { url: 'https://example.test/chat-dispatcher.html?session=legacy', runScripts: 'outside-only' });
+  const { window } = dom;
+  try {
+    window.chrome = {
+      runtime: { id: 'test', sendMessage: async message => {
+        if (message.type === 'ghrc-chat-dispatcher:state') return { ok: true, state: {
+          paused: true, tasks: [], events: [], workers: [{
+            phase: 'ready', url: 'https://chatgpt.com/c/example',
+            merge: { number: 1, url: 'https://github.com/owner/repo/pull/1' },
+          }],
+        } };
+        assert.equal(message.type, 'ghrc-chat-dispatcher:sessions');
+        return { ok: true, sessions: [
+          { id: 'legacy', repository: 'owner/current', paused: true, merged: 0, tasks: 1 },
+          { id: otherId, repository: 'owner/other', paused: true, merged: 0, tasks: 1 },
+        ] };
+      } },
+      storage: { onChanged: { addListener() {} } },
+    };
+    window.eval(script);
+    await new Promise(resolve => setImmediate(resolve));
+    const links = window.document.querySelectorAll('#session-list a');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].href, 'https://example.test/chat-dispatcher.html?session=' + otherId);
+    assert.equal(links[0].target, '', 'ordinary session navigation stays in the current tab');
+    assert.equal(window.document.querySelector('.new-dispatcher').target, '_blank');
+    assert.deepEqual(Array.from(window.document.querySelectorAll('#workers a'), link => link.target), ['_blank', '_blank']);
+  } finally {
+    window.close();
+  }
+});
+
 test('a new dispatcher loads its session URL before contacting the background worker', () => {
   const script = fs.readFileSync(path.join(root, 'js/dispatcher/dashboard.js'), 'utf8');
   const dashboardUrl = 'chrome-extension://test/chat-dispatcher.html';
