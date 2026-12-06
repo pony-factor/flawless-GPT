@@ -28,6 +28,7 @@
   let mountScheduled = false;
   let repositoryRequest = null;
   let repositorySearchQuery = "";
+  let restoreRepositorySearchFocus = false;
   let wootenLinkEntriesRequest = null;
   let layoutObserver = null;
   let observedLayoutContainer = null;
@@ -472,16 +473,16 @@
     return terms.every((term) => searchable.includes(term));
   }
 
-  function renderSearchResults(container, repositories, query, pinnedRepositories) {
+  function renderSearchResults(container, repositories, query, pinnedRepositories, externalPins, focused = false) {
     container.replaceChildren();
-    if (!normalizeRepositorySearchText(query)) {
+    const hasQuery = Boolean(normalizeRepositorySearchText(query));
+    const matches = hasQuery
+      ? repositories.filter((repository) => repositoryMatchesSearch(repository, query))
+      : focused ? externalPins : [];
+    if (!hasQuery && !matches.length) {
       container.hidden = true;
       return;
     }
-
-    const matches = repositories.filter((repository) => (
-      repositoryMatchesSearch(repository, query)
-    ));
 
     if (!matches.length) {
       const empty = document.createElement("p");
@@ -532,6 +533,7 @@
     customRepositories,
     searchShortcut,
     enableCustomRepositorySearch,
+    externalPins,
   ) {
     const toolbar = document.createElement("header");
     toolbar.className = showRepositorySearch
@@ -715,15 +717,24 @@
       const results = document.createElement("div");
       results.className = "ghrc-search-results";
       results.hidden = true;
+      const render = (focused = searchArea.contains(document.activeElement)) => {
+        renderSearchResults(results, searchRepositories, search.value, pinnedRepositories, externalPins, focused);
+      };
+      search.addEventListener("focus", () => render(true));
       search.addEventListener("input", () => {
         repositorySearchQuery = search.value;
-        renderSearchResults(results, searchRepositories, search.value, pinnedRepositories);
+        render(true);
+      });
+      searchArea.addEventListener("focusout", (event) => {
+        if (!searchArea.contains(event.relatedTarget) && !normalizeRepositorySearchText(search.value)) {
+          render(false);
+        }
       });
       search.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
           search.value = "";
           repositorySearchQuery = "";
-          renderSearchResults(results, searchRepositories, "", pinnedRepositories);
+          render(false);
           search.blur();
         }
       });
@@ -731,8 +742,10 @@
       if (enableCustomRepositorySearch) searchArea.append(form);
       searchArea.append(results);
       search.value = repositorySearchQuery;
-      renderSearchResults(results, searchRepositories, search.value, pinnedRepositories);
+      render(false);
       widget.append(searchArea);
+      if (restoreRepositorySearchFocus) search.focus();
+      restoreRepositorySearchFocus = false;
     }
   }
 
@@ -1079,20 +1092,55 @@
     searchShortcut,
     enableCustomRepositorySearch,
   ) {
+    restoreRepositorySearchFocus ||= Boolean(document.activeElement?.closest(`#${WIDGET_ID} .ghrc-search-area`));
     widget.replaceChildren();
-    const rankedRepositories = rankRepositories(
-      payload.repositories,
-      usage,
-      pinnedRepositories,
-    );
-    const knownSearchRepositories = payload.searchRepositories || payload.repositories;
-    const knownNames = new Set(knownSearchRepositories.map((repository) => repository.fullName.toLowerCase()));
-    const rankedSearchRepositories = rankRepositories([
-      ...knownSearchRepositories,
-      ...normalizedCustomRepositories(enableCustomRepositorySearch ? customRepositories : []).filter((repository) => (
-        !knownNames.has(repository.fullName.toLowerCase())
-      )),
-    ], usage, pinnedRepositories);
+    const knownRepositories = new Map();
+    for (const repository of [
+      ...payload.repositories,
+      ...(payload.searchRepositories || []),
+      ...normalizedCustomRepositories(enableCustomRepositorySearch ? customRepositories : []),
+    ]) {
+      const key = repository.fullName.toLowerCase();
+      if (!knownRepositories.has(key)) knownRepositories.set(key, repository);
+    }
+    const dashboardRepositories = [...payload.repositories];
+    const dashboardNames = new Set(dashboardRepositories.map((repository) => repository.fullName.toLowerCase()));
+    const dashboardOwners = new Set([
+      ...payload.ownerOrder.map((owner) => owner.toLowerCase()),
+      ...dashboardRepositories.map((repository) => repository.owner.login.toLowerCase()),
+    ]);
+    const hiddenOwnerKeys = new Set(normalizedHiddenOwners(hiddenOwners).map((owner) => owner.toLowerCase()));
+    const externalPins = [];
+    for (const fullName of normalizedPins(pinnedRepositories)) {
+      const key = fullName.toLowerCase();
+      if (dashboardNames.has(key)) {
+        const repository = knownRepositories.get(key);
+        if (!hiddenOwnerKeys.has(repository.owner.login.toLowerCase())) continue;
+      }
+      let repository = knownRepositories.get(key);
+      if (!repository) {
+        // A saved pin is still a useful link even before interaction history loads.
+        if (!/^[a-z0-9-]{1,39}\/[a-z0-9._-]{1,100}$/i.test(fullName)) continue;
+        const [login, name] = fullName.split("/");
+        const owner = dashboardRepositories.find((entry) => entry.owner.login.toLowerCase() === login.toLowerCase())?.owner;
+        repository = {
+          fullName, name, url: `https://github.com/${encodeURIComponent(login)}/${encodeURIComponent(name)}`,
+          owner: owner || { login, displayName: login }, pushedAt: "",
+        };
+        knownRepositories.set(key, repository);
+      }
+      const ownerKey = repository.owner.login.toLowerCase();
+      if (dashboardOwners.has(ownerKey) && !hiddenOwnerKeys.has(ownerKey)) {
+        if (!dashboardNames.has(key)) {
+          dashboardRepositories.push(repository);
+          dashboardNames.add(key);
+        }
+      } else {
+        externalPins.push(repository);
+      }
+    }
+    const rankedRepositories = rankRepositories(dashboardRepositories, usage, pinnedRepositories);
+    const rankedSearchRepositories = rankRepositories([...knownRepositories.values()], usage, pinnedRepositories);
     createToolbar(
       widget,
       rankedRepositories,
@@ -1105,10 +1153,11 @@
       customRepositories,
       searchShortcut,
       enableCustomRepositorySearch,
+      externalPins,
     );
 
     const groups = groupRepositories(
-      payload.repositories,
+      dashboardRepositories,
       payload.ownerOrder,
       usage,
       pinnedRepositories,
@@ -1256,6 +1305,7 @@
     const existingWidget = document.getElementById(WIDGET_ID);
 
     if (!isNewChatPage()) {
+      restoreRepositorySearchFocus = false;
       existingWidget?.remove();
       layoutObserver?.disconnect();
       observedLayoutContainer = null;
@@ -1356,6 +1406,7 @@
     }
 
     if (changes.pinnedRepositories) {
+      restoreRepositorySearchFocus ||= Boolean(document.activeElement?.closest(`#${WIDGET_ID} .ghrc-search-area`));
       document.getElementById(WIDGET_ID)?.remove();
       scheduleMount();
     }
