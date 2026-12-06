@@ -12,6 +12,8 @@ In Flawless settings or the popup, directly below **Show Bulk merge button**, pa
 2. Press **Start**. On the first start, the dispatcher opens ten fresh ChatGPT tabs automatically. It reuses those same ten chats for later tasks after verified merges. Resuming an existing pool keeps its current chats. Every slot works independently: a busy chat stays untouched, while a completed chat can move to its next task after merge verification.
 
 The dashboard displays the full artwork once GitHub has verified every task's merge.
+
+Under **Other dispatcher sessions**, use the trash icon on the right of a paused session to remove its saved tasks and activity. Confirm the deletion when prompted. Running sessions must be paused first. Worker tabs, ChatGPT conversations, and other sessions are left untouched. Export a session before deleting it if you need its history.
 **Pause** immediately prevents further submissions. Browser startup and extension updates leave the dispatcher paused. Closing the dashboard does not stop a running dispatcher; its extension worker and periodic alarm continue in the background.
 
 
