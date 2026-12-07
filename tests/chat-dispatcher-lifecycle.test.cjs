@@ -16,7 +16,10 @@ function fixture() {
   let send = () => Promise.resolve();
   const timers = new Map();
   let nextTimer = 0;
+  let now = 100000;
+  const wakeTimes = [];
   const sandbox = {
+    Date: class extends Date { static now() { return now; } },
     location: { href: "https://chatgpt.com/" },
     document: {
       querySelector: () => null,
@@ -28,20 +31,32 @@ function fixture() {
       id: "extension",
       getManifest() { if (!alive) throw new Error("Extension context invalidated."); return {}; },
       onMessage: { addListener() {}, removeListener() { removed++; } },
-      sendMessage(message) { sends++; assert.equal(message.type, "ghrc-chat-dispatcher:wake"); return send(); },
+      sendMessage(message) { sends++; wakeTimes.push(now); assert.equal(message.type, "ghrc-chat-dispatcher:wake"); return send(); },
     } },
     MutationObserver: class {
       constructor(callback) { observer = callback; }
       observe() {}
       disconnect() { disconnected++; }
     },
-    setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
+    setTimeout(callback, delay) { timers.set(++nextTimer, { callback, at: now + delay }); return nextTimer; },
     clearTimeout(id) { timers.delete(id); },
   };
   vm.runInNewContext(source, sandbox);
   return {
     mutate: () => observer(),
-    fire() { const pending = [...timers.values()]; timers.clear(); for (const callback of pending) callback(); },
+    fire() {
+      const pending = [...timers.values()]; timers.clear();
+      for (const { callback, at } of pending) { now = Math.max(now, at); callback(); }
+    },
+    advance(ms) {
+      const target = now + ms;
+      for (const [id, timer] of timers) {
+        if (timer.at > target) continue;
+        timers.delete(id); now = Math.max(now, timer.at); timer.callback();
+      }
+      now = target;
+    },
+    wakeTimes,
     invalidate() { alive = false; },
     setSend(callback) { send = callback; },
     stop: () => stop(),
@@ -60,6 +75,28 @@ test("a live dispatcher debounces mutations and sends its wake", () => {
   f.fire();
   assert.equal(f.sends, 1);
   assert.equal(f.disconnected, 0);
+});
+
+test("routine wakes are at least five seconds apart without losing the trailing wake", () => {
+  const f = fixture();
+  f.mutate();
+  f.advance(1699);
+  assert.equal(f.sends, 0);
+  f.advance(1);
+  assert.equal(f.sends, 1);
+  f.mutate();
+  f.advance(2000);
+  f.mutate();
+  f.advance(2999);
+  assert.equal(f.sends, 1);
+  assert.equal(f.pending, 1);
+  f.advance(1);
+  assert.equal(f.sends, 2);
+  assert.equal(f.wakeTimes[1] - f.wakeTimes[0], 5000);
+  f.advance(6000);
+  f.mutate();
+  f.advance(1700);
+  assert.equal(f.sends, 3);
 });
 
 test("invalidation after scheduling cancels wake and stops observing", () => {

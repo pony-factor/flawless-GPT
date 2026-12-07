@@ -2,6 +2,8 @@
   if (globalThis.__ghrcChatDispatcherAdapter?.isAlive?.()) return;
   const context = globalThis.__ghrcExtensionContext;
   const SETTLE_MS = 1500;
+  const WAKE_DEBOUNCE_MS = 1700;
+  const WAKE_INTERVAL_MS = 5000;
   const SEND_READY_MS = 5000;
   const HOMEPAGE_BOOT_ATTR = 'data-ghrc-homepage-booting';
   const projectHome = /^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?\/project\/?$/;
@@ -18,6 +20,7 @@
   let submissionPending = false;
   let pendingNonce = null;
   let wakeTimer;
+  let lastWakeAt = -Infinity;
   const visible = node => Boolean(node?.isConnected && node.getClientRects().length
     && getComputedStyle(node).visibility !== 'hidden');
   const all = (root, selector) => [...root.querySelectorAll(selector)].filter(visible);
@@ -285,12 +288,15 @@
   const observer = new MutationObserver(() => {
     if (!canWake()) return;
     clearTimeout(wakeTimer);
+    // Preserve the quiet period, but never send routine wakes less than five seconds apart.
+    const delay = Math.max(WAKE_DEBOUNCE_MS, WAKE_INTERVAL_MS - (Date.now() - lastWakeAt));
     wakeTimer = setTimeout(() => {
       if (!canWake()) return;
       snapshot();
+      lastWakeAt = Date.now();
       try { chrome.runtime.sendMessage({ type: 'ghrc-chat-dispatcher:wake' }).catch(handleWakeError); }
       catch (error) { handleWakeError(error); }
-    }, 1700);
+    }, delay);
   });
   observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'data-state', 'data-message-status', 'aria-busy', HOMEPAGE_BOOT_ATTR] });
   context?.onStop(stopDispatcher);
