@@ -31,6 +31,7 @@
 
   const autoFocusInput = document.getElementById("auto-focus-composer");
   bindCheckbox(autoFocusInput, AUTO_FOCUS_SETTING_KEY, true);
+  bindCheckbox(document.getElementById("monthly-chat-projects"), "monthlyChatProjects", false);
   bindCheckbox(document.getElementById("block-voice-prompts"), "blockVoicePrompts", false);
   bindInvertedCheckbox(document.getElementById("hide-message-queue-button"), MESSAGE_QUEUE_BUTTON_SETTING_KEY, false);
 
