@@ -42,6 +42,10 @@ The optional **Prefer Codex Pony** setting asks implementation chats to use thei
 
 An idle chat without confirmation receives at most one follow-up asking it to finish its existing task. It receives no new checklist task until its merges are verified. This follow-up goes through the same interruption checks as a normal task.
 
+## Checklist storage
+
+Checklist records and worker/session metadata are persisted separately. Existing sessions migrate automatically on their next write; imported prompts, task progress, and verified merges remain intact. Routine worker observations do not rewrite the checklist, and unchanged observations do not write storage at all. Task changes and their worker reservations are persisted together before dispatch or advancement. Session exports still include the full task list.
+
 ## Interruption protection
 
 The content adapter reuses Flawless's composer selection, native Send lookup, and read-only lifecycle snapshot when available. It also retains its independent DOM checks for already-open tabs. It never invokes the queue, clipboard sender, Stop, Interrupt, or Steer actions.

@@ -16,11 +16,14 @@ const REGISTRY_KEY = 'chatDispatcherSessionIds';
 const DELETED_KEY = 'chatDispatcherDeletedSessionIds';
 const SESSION_ID = /^(?:legacy|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i;
 const stateKey = id => id === 'legacy' ? 'chatDispatcherState' : `chatDispatcherState:${id}`;
+const tasksKey = id => id === 'legacy' ? 'chatDispatcherTasks' : `chatDispatcherTasks:${id}`;
 const pausedKey = id => id === 'legacy' ? 'chatDispatcherPaused' : `chatDispatcherPaused:${id}`;
 const blank = id => ({ id, version: 2, paused: true, repository: '', replaceExistingDrafts: false, tasks: [], workers: [], events: [] });
 const serials = new Map();
 const pauseRequested = new Set();
 const pauseEpoch = new Map();
+const dirtyTasks = new WeakSet();
+const savedMetadata = new WeakMap();
 let registrySerial = Promise.resolve();
 const locked = (id, action) => {
   const next = (serials.get(id) || Promise.resolve()).then(action);
@@ -67,23 +70,61 @@ function deleteSession(id, target) {
       [REGISTRY_KEY]: ids.filter(candidate => candidate !== target),
       [DELETED_KEY]: [...(values[DELETED_KEY] || []), target]
     });
-    await chrome.storage.local.remove([stateKey(target), pausedKey(target)]);
+    await chrome.storage.local.remove([stateKey(target), tasksKey(target), pausedKey(target)]);
     pauseRequested.delete(target);
     pauseEpoch.delete(target);
     return { ok: true };
   }));
 }
-const readState = async (id = 'legacy') => {
-  const values = await chrome.storage.local.get([stateKey(id), pausedKey(id)]);
+// Keep checklist records out of the hot worker-state path. Existing embedded
+// checklists migrate on the next write, with both records saved together.
+function metadataFrom(values, id) {
   const state = values[stateKey(id)] || blank(id);
   state.id = id;
   if (values[pausedKey(id)] || pauseRequested.has(id)) state.paused = true;
   return state;
+}
+async function readMetadata(id) {
+  return metadataFrom(await chrome.storage.local.get([stateKey(id), pausedKey(id)]), id);
+}
+async function isPaused(id) {
+  return pauseRequested.has(id) || (await readMetadata(id)).paused;
+}
+const markTasks = state => dirtyTasks.add(state);
+const summarizeTasks = tasks => ({
+  total: tasks.length,
+  merged: tasks.filter(task => task.status === 'merged').length,
+});
+const readState = async (id = 'legacy') => {
+  const values = await chrome.storage.local.get([stateKey(id), tasksKey(id), pausedKey(id)]);
+  const state = metadataFrom(values, id);
+  if (Array.isArray(state.tasks)) {
+    markTasks(state);
+  } else {
+    const tasks = values[tasksKey(id)];
+    // Missing split data must block dispatch, not silently create an empty list.
+    if (!Array.isArray(tasks)) throw Error('Dispatcher checklist storage is missing.');
+    savedMetadata.set(state, JSON.stringify(state));
+    state.tasks = tasks;
+  }
+  return state;
 };
-const save = state => {
+async function save(state) {
   if (pauseRequested.has(state.id)) state.paused = true;
-  return chrome.storage.local.set({ [stateKey(state.id)]: state });
-};
+  const writeTasks = dirtyTasks.has(state);
+  if (writeTasks) {
+    state.version = 3;
+    state.taskSummary = summarizeTasks(state.tasks);
+  }
+  const { tasks, ...metadata } = state;
+  const encoded = JSON.stringify(metadata);
+  if (!writeTasks && savedMetadata.get(state) === encoded) return;
+  const values = { [stateKey(state.id)]: metadata };
+  if (writeTasks) values[tasksKey(state.id)] = tasks;
+  await chrome.storage.local.set(values);
+  savedMetadata.set(state, encoded);
+  dirtyTasks.delete(state);
+}
 const log = (state, text) => { state.events.unshift({ time: new Date().toISOString(), text }); state.events.length = Math.min(state.events.length, 200); };
 const dashboardSession = sender => {
   if (sender.id !== chrome.runtime.id || !sender.url) return null;
@@ -95,9 +136,10 @@ const dashboardSession = sender => {
 async function listSessions() {
   const sessions = [];
   for (const id of await sessionIds()) {
-    const state = await readState(id);
-    sessions.push({ id, repository: state.repository, paused: state.paused, tasks: state.tasks.length,
-      merged: state.tasks.filter(task => task.status === 'merged').length, workers: state.workers.length });
+    const state = await readMetadata(id);
+    const summary = state.taskSummary || summarizeTasks(state.tasks || []);
+    sessions.push({ id, repository: state.repository, paused: state.paused, tasks: summary.total,
+      merged: summary.merged, workers: state.workers.length });
   }
   return sessions;
 }
@@ -152,7 +194,7 @@ async function sendToWorker(state, worker, task, prompt) {
   const previousPhase = worker.phase;
   worker.phase = 'dispatching';
   worker.reservation = { nonce, taskId: task?.id || worker.taskId, kind: task ? 'task' : 'follow-up', previousPhase, time: Date.now() };
-  if (task) task.status = 'dispatching';
+  if (task) { task.status = 'dispatching'; markTasks(state); }
   await save(state);
   const ready = await chrome.tabs.sendMessage(worker.tabId, { type: 'ghrc-chat-dispatcher:prepare', nonce, signature: observed.signature, replaceDraft: state.replaceExistingDrafts === true && observed.draftTextPresent === true && observed.hasContext === false, prompt: `${prompt}\n\nStart your response with this exact receipt line, then complete the task:\nDISPATCH_RECEIVED ${nonce}\n\nDispatch reference: ${nonce}` });
   if (!ready?.ok) {
@@ -164,8 +206,7 @@ async function sendToWorker(state, worker, task, prompt) {
   }
   // Pause may have been pressed while prepare was in flight. Check persisted
   // state, not only the in-memory copy loaded at the start of this cycle.
-  const latest = await readState(state.id);
-  if (latest.paused) {
+  if (await isPaused(state.id)) {
     state.paused = true;
     worker.phase = 'review';
     worker.error = 'Paused after preparation; the draft was left unsent.';
@@ -176,7 +217,7 @@ async function sendToWorker(state, worker, task, prompt) {
   if (!sent?.ok) {
     worker.phase = 'review';
     worker.error = sent?.reason || 'Send was not confirmed. Review before retrying.';
-    if (task) task.status = 'uncertain';
+    if (task) { task.status = 'uncertain'; markTasks(state); }
     log(state, `Slot ${worker.slot}: ${worker.error}`);
     await save(state);
     return false;
@@ -184,6 +225,7 @@ async function sendToWorker(state, worker, task, prompt) {
   if (task) {
     task.chatUrl = worker.url;
     task.status = 'running';
+    markTasks(state);
     worker.taskId = task.id;
     worker.reminderSent = false;
     worker.pendingTaskIds = [task.id];
@@ -213,7 +255,7 @@ async function finishRotation(state, worker) {
     await save(state);
     return false;
   }
-  if ((await readState(state.id)).paused) {
+  if (await isPaused(state.id)) {
     worker.activity = 'Rotation paused; original chat retained';
     await save(state);
     return false;
@@ -294,9 +336,11 @@ async function verify(confirmation) {
 async function tick(id = 'legacy') {
   const state = await readState(id);
   if (state.paused || state.workers.length !== POOL_SIZE) return;
+  // Migrate once before repeated pause checks so they never load the checklist.
+  if (dirtyTasks.has(state)) await save(state);
   try {
     for (const worker of state.workers) {
-      if ((await readState(id)).paused || sessionComplete(state)) return;
+      if (await isPaused(id) || sessionComplete(state)) return;
       if (worker.phase === 'review' && worker.reservation?.kind === 'task') {
         // Recovery observes exact task merge proof only; it never retries a send.
         try {
@@ -309,7 +353,7 @@ async function tick(id = 'legacy') {
               worker.taskId = worker.reservation.taskId; worker.pendingTaskIds = [worker.taskId]; worker.verifiedTaskIds = [];
               worker.url = proofSnapshot.url; worker.fresh = false; worker.phase = 'running'; worker.error = '';
               const task = state.tasks.find(task => task.id === worker.taskId);
-              if (task) { task.status = 'running'; task.chatUrl = worker.url; }
+              if (task) { task.status = 'running'; task.chatUrl = worker.url; markTasks(state); }
               delete worker.reservation;
               log(state, `Slot ${worker.slot}: recovered ${worker.taskId} using GitHub-verified merge proof; no prompt replayed.`);
               await save(state); break;
@@ -347,7 +391,7 @@ async function tick(id = 'legacy') {
           worker.url = receipt.url; worker.fresh = false; worker.phase = 'running'; worker.error = '';
           delete worker.reservation;
           const assigned = state.tasks.find(task => task.id === worker.taskId);
-          if (assigned) assigned.chatUrl = worker.url;
+          if (assigned) { assigned.chatUrl = worker.url; markTasks(state); }
           log(state, `Slot ${worker.slot}: confirmed the unique receipt for ${worker.taskId}.`);
         }
         if (worker.fresh) {
@@ -358,7 +402,6 @@ async function tick(id = 'legacy') {
           if (!worker.fresh || !sameFreshURL(observed.url, worker.url)) throw Error('Worker URL changed; automatic reassignment is disabled.');
           worker.url = observed.url;
         }
-        worker.lastSeen = Date.now();
         worker.error = '';
         if (!validSnapshot(observed, Date.now(), worker.fresh === true)) {
           worker.activity = observed.active ? 'Working' : 'Waiting for stable completion';
@@ -377,7 +420,7 @@ async function tick(id = 'legacy') {
                 worker.verifiedTaskIds.push(taskId);
                 worker.merge = actual;
                 const finished = state.tasks.find(task => task.id === taskId);
-                if (finished) { finished.status = 'merged'; finished.merge = actual; finished.chatUrl = worker.url; }
+                if (finished) { finished.status = 'merged'; finished.merge = actual; finished.chatUrl = worker.url; markTasks(state); }
                 log(state, `Slot ${worker.slot}: GitHub verified ${taskId} merged as PR #${actual.number}.`);
                 break;
               }
@@ -432,7 +475,7 @@ async function tick(id = 'legacy') {
       log(state, 'All tasks verified. Dispatcher observation stopped.');
       await save(state);
     }
-    if (state.paused || pauseRequested.has(id) || (await readState(id)).paused) {
+    if (state.paused || pauseRequested.has(id) || await isPaused(id)) {
       await deactivateObservers(state);
     }
   }
@@ -468,6 +511,7 @@ async function command(message, id = 'legacy') {
     const tasks = normalizeTasks(message.manifest);
     state.repository = message.repository;
     state.tasks = tasks;
+    markTasks(state);
     state.workerHints = (message.manifest?.worker_pool || []).map(worker => ({ ...worker, url: chatURL(worker.url) })).filter(worker => worker.url);
     log(state, `Imported ${tasks.length} tasks; previously sent tasks are excluded from new assignments.`);
     await save(state);
@@ -480,7 +524,7 @@ async function command(message, id = 'legacy') {
     // Prevent two independent dispatchers from controlling the same browser tab.
     for (const otherId of await sessionIds()) {
       if (otherId === id) continue;
-      const other = await readState(otherId);
+      const other = await readMetadata(otherId);
       if (other.workers.some(worker => message.tabIds.includes(worker.tabId)
         || message.tabIds.includes(worker.rotation?.newTabId))) {
         throw Error('A selected chat is already owned by another dispatcher.');
@@ -500,7 +544,7 @@ async function command(message, id = 'legacy') {
       workers.push({ slot: workers.length + 1, tabId, url: tab.url, title: tab.title, taskId, phase: 'running', reminderSent: false,
         pendingTaskIds: [...new Set([...history, taskId])], verifiedTaskIds: [] });
       const task = state.tasks.find(candidate => candidate.id === taskId);
-      if (task) { task.status = 'running'; task.chatUrl = tab.url; }
+      if (task) { task.status = 'running'; task.chatUrl = tab.url; markTasks(state); }
     }
     state.workers = workers;
     const firstProject = projectId(workers[0].url);
@@ -566,11 +610,11 @@ async function command(message, id = 'legacy') {
         if (!matchesConversation(reviewed.url, worker.url) || tab.url !== reviewed.url) throw Error('Review could not confirm the new conversation identity.');
         worker.url = reviewed.url; worker.fresh = false;
       }
-      if (candidate) { candidate.status = 'running'; worker.taskId = candidate.id; worker.pendingTaskIds = [candidate.id]; worker.verifiedTaskIds = []; delete worker.merge; }
+      if (candidate) { candidate.status = 'running'; markTasks(state); worker.taskId = candidate.id; worker.pendingTaskIds = [candidate.id]; worker.verifiedTaskIds = []; delete worker.merge; }
       else worker.reminderSent = true;
       worker.phase = 'running';
     } else if (message.decision === 'not-sent') {
-      if (candidate) candidate.status = 'pending';
+      if (candidate) { candidate.status = 'pending'; markTasks(state); }
       worker.phase = held.previousPhase || 'awaiting-merge';
     } else throw Error('Review whether the message was sent first.');
     delete worker.reservation;
@@ -586,7 +630,7 @@ async function tickAll(tabId = null) {
   const ids = await sessionIds();
   await Promise.all(ids.map(id => locked(id, async () => {
     if (tabId !== null) {
-      const state = await readState(id);
+      const state = await readMetadata(id);
       if (!state.workers.some(worker => worker.tabId === tabId
         || worker.rotation?.newTabId === tabId)) return;
     }
@@ -619,7 +663,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     withRegistry(async () => {
       await requireUndeleted(id);
       await chrome.storage.local.set({ [pausedKey(id)]: true });
-      await deactivateObservers(await readState(id));
+      await deactivateObservers(await readMetadata(id));
     }).then(() => respond({ ok: true }), error => respond({ ok: false, error: error.message }));
     return true;
   }
@@ -658,7 +702,7 @@ const pauseOnStartup = () => withRegistry(async () => {
     pauseEpoch.set(id, (pauseEpoch.get(id) || 0) + 1);
   }
   await chrome.storage.local.set(Object.fromEntries(ids.map(id => [pausedKey(id), true])));
-  await Promise.all(ids.map(async id => deactivateObservers(await readState(id))));
+  await Promise.all(ids.map(async id => deactivateObservers(await readMetadata(id))));
 });
 chrome.runtime.onStartup.addListener(pauseOnStartup);
 chrome.runtime.onInstalled.addListener(pauseOnStartup);

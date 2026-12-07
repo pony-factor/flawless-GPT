@@ -8,6 +8,9 @@ let state = { paused: true, tasks: [], workers: [], events: [] };
 let sessions = [];
 let renderedRepository;
 let deleted = false;
+let sessionsRefresh;
+let sessionsDirty = false;
+let stateRevision = 0;
 const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
 const notice = text => { $('notice').textContent = text; $('notice').hidden = !text; };
 function markDeleted() {
@@ -142,11 +145,33 @@ function render() {
   }
 }
 
+function refreshSessions() {
+  sessionsDirty = true;
+  if (!sessionsRefresh) {
+    sessionsRefresh = (async () => {
+      while (sessionsDirty && !deleted) {
+        sessionsDirty = false;
+        sessions = (await request({ type: 'sessions' })).sessions;
+        if (!deleted) render();
+      }
+    })().finally(() => { sessionsRefresh = undefined; });
+  }
+  return sessionsRefresh;
+}
 async function refresh() {
   if (deleted) return;
   if (connected) {
-    state = (await request({ type: 'state' })).state;
-    sessions = (await request({ type: 'sessions' })).sessions;
+    // Storage notifications received during a request are newer than its snapshot.
+    // Retry instead of replacing them with stale worker or task data.
+    let revision;
+    let next;
+    do {
+      revision = stateRevision;
+      next = (await request({ type: 'state' })).state;
+    } while (!deleted && revision !== stateRevision);
+    if (deleted) return;
+    state = next;
+    await refreshSessions();
   }
   if (!deleted) render();
 }
@@ -200,10 +225,19 @@ function initialize() {
       }
       const currentKey = sessionId === 'legacy' ? 'chatDispatcherState' : `chatDispatcherState:${sessionId}`;
       const currentPauseKey = sessionId === 'legacy' ? 'chatDispatcherPaused' : `chatDispatcherPaused:${sessionId}`;
-      if (changes[currentKey]?.newValue) { state = changes[currentKey].newValue; render(); }
+      const currentTasksKey = sessionId === 'legacy' ? 'chatDispatcherTasks' : `chatDispatcherTasks:${sessionId}`;
+      const metadata = changes[currentKey]?.newValue;
+      const tasks = changes[currentTasksKey]?.newValue;
+      if (metadata || Array.isArray(tasks) || changes[currentPauseKey]) {
+        stateRevision++;
+        state = { ...state, ...metadata, tasks: tasks || metadata?.tasks || state.tasks };
+        if (changes[currentPauseKey]?.newValue === true) state.paused = true;
+        render();
+      }
       if (changes[currentPauseKey] || changes.chatDispatcherSessionIds || changes.chatDispatcherDeletedSessionIds || Object.keys(changes).some(key =>
-        key.startsWith('chatDispatcherState:') || key === 'chatDispatcherState')) {
-        refresh().catch(error => notice(error.message));
+        key.startsWith('chatDispatcherState:') || key === 'chatDispatcherState'
+        || key.startsWith('chatDispatcherTasks:') || key === 'chatDispatcherTasks')) {
+        refreshSessions().catch(error => notice(error.message));
       }
     });
   } else {

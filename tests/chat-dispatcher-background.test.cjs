@@ -12,6 +12,8 @@ async function harness(t, { confirmed = false, merged = true, busy = false, afte
   let handler;
   let pausedFlag = false;
   const sessionStorage = {};
+  const reads = [], writes = [];
+  let splitLegacy = false;
   let state = { version: 1, paused: false, repository: 'example/project', events: [],
     tasks: [{ id: 'task-0059', prompt: 'Old task', status: 'running' }, { id: 'task-0060', prompt: 'Next task', status: 'pending' }],
     workers: Array.from({ length: 10 }, (_, slot) => ({ slot: slot + 1, tabId: slot + 1, url: `https://chatgpt.com/c/thread-${slot + 1}`, taskId: slot === 0 ? 'task-0059' : `other-${slot}`, phase: slot === 0 ? phase : 'running', reminderSent: false })),
@@ -23,17 +25,28 @@ async function harness(t, { confirmed = false, merged = true, busy = false, afte
   const event = { addListener() {} };
   sandbox.chrome = {
     storage: { local: { get: async keys => {
-      const values = { ...sessionStorage, chatDispatcherState: structuredClone(state), chatDispatcherPaused: pausedFlag };
+      reads.push([...keys]);
+      let legacy = structuredClone(state);
+      if (splitLegacy && legacy) delete legacy.tasks;
+      const values = { ...sessionStorage, chatDispatcherState: legacy, chatDispatcherPaused: pausedFlag,
+        chatDispatcherTasks: splitLegacy ? structuredClone(state?.tasks) : undefined };
       return Object.fromEntries(keys.map(key => [key, values[key]]));
     }, set: async values => {
-      if (values.chatDispatcherState) state = structuredClone(values.chatDispatcherState);
+      writes.push(structuredClone(values));
+      if (values.chatDispatcherState) {
+        const previousTasks = state?.tasks;
+        state = structuredClone(values.chatDispatcherState);
+        splitLegacy = !Array.isArray(state.tasks);
+        if (splitLegacy) state.tasks = previousTasks;
+      }
+      if ('chatDispatcherTasks' in values && state) state.tasks = structuredClone(values.chatDispatcherTasks);
       if ('chatDispatcherPaused' in values) pausedFlag = values.chatDispatcherPaused;
       for (const [key, value] of Object.entries(values)) {
-        if (!['chatDispatcherState', 'chatDispatcherPaused'].includes(key)) sessionStorage[key] = structuredClone(value);
+        if (!['chatDispatcherState', 'chatDispatcherPaused', 'chatDispatcherTasks'].includes(key)) sessionStorage[key] = structuredClone(value);
       }
     }, remove: async keys => {
       for (const key of keys) {
-        if (key === 'chatDispatcherState') state = undefined;
+        if (key === 'chatDispatcherState') { state = undefined; splitLegacy = false; }
         else if (key === 'chatDispatcherPaused') pausedFlag = false;
         else delete sessionStorage[key];
       }
@@ -57,7 +70,7 @@ async function harness(t, { confirmed = false, merged = true, busy = false, afte
   for (const file of ['../js/dispatcher/core.js', '../js/dispatcher/background.js'])
     vm.runInContext(readFileSync(path.join(__dirname, file), 'utf8'), sandbox);
   return { module: sandbox.__GHRC_DISPATCHER_TEST__, calls, snapshots, state: () => state, handler: () => handler,
-    sessionStorage, sandbox };
+    sessionStorage, sandbox, reads, writes };
 
 }
 
@@ -66,6 +79,36 @@ test('new dispatcher sessions have no preselected repository', async t => {
   const { state } = await h.module.command({ type: 'state' }, '33333333-3333-4333-8333-333333333333');
   assert.equal(state.repository, '');
   assert.equal(state.tasks.length, 0);
+});
+
+test('large legacy checklists migrate once and routine worker checks never rewrite tasks', async t => {
+  const h = await harness(t, { busy: true });
+  for (let i = 0; i < 600; i++) h.state().tasks.push({ id: 'bulk-' + i, prompt: 'x'.repeat(500), status: 'pending' });
+  const original = structuredClone(h.state().tasks);
+  await h.module.tick();
+  const migrated = h.writes.filter(write => 'chatDispatcherTasks' in write);
+  assert.equal(migrated.length, 1);
+  assert.deepEqual(migrated[0].chatDispatcherTasks, original);
+  assert.equal('tasks' in migrated[0].chatDispatcherState, false);
+  assert.deepEqual(migrated[0].chatDispatcherState.taskSummary, { total: 602, merged: 0 });
+  h.reads.length = 0;
+  h.writes.length = 0;
+  await h.module.tick();
+  assert.equal(h.reads.filter(keys => keys.includes('chatDispatcherTasks')).length, 1, 'load tasks once per tick');
+  assert.equal(h.writes.length, 0, 'unchanged worker observations do not persist anything');
+  assert.deepEqual((await h.module.readState()).tasks, original);
+});
+
+test('verified merges and dispatch reservations persist tasks together with their worker state', async t => {
+  const h = await harness(t, { confirmed: true });
+  await h.module.tick();
+  const reservation = h.writes.find(write => write.chatDispatcherTasks?.some(task => task.status === 'dispatching'));
+  assert.ok(reservation);
+  assert.equal(reservation.chatDispatcherState.workers[0].reservation.taskId, 'task-0060');
+  const final = (await h.module.readState()).tasks;
+  assert.equal(final[0].status, 'merged');
+  assert.equal(final[1].status, 'running');
+  assert.equal((await h.module.listSessions())[0].merged, 1);
 });
 
 test('active chats are observation-only', async t => {
@@ -624,6 +667,7 @@ test('deleting a paused session removes its data without touching other sessions
   assert.equal((await send(SESSION_A)).ok, false, 'current session is protected');
   assert.equal((await send(SESSION_B)).ok, true);
   assert.equal(h.sessionStorage['chatDispatcherState:' + SESSION_B], undefined);
+  assert.equal(h.sessionStorage['chatDispatcherTasks:' + SESSION_B], undefined);
   assert.equal(h.sessionStorage['chatDispatcherPaused:' + SESSION_B], undefined);
   assert.deepEqual(Array.from(await h.module.sessionIds()), ['legacy', SESSION_A]);
   assert.equal(h.calls.length, 0, 'no worker messages are sent');

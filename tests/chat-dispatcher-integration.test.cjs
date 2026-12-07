@@ -167,8 +167,13 @@ test('the full dispatcher still appears only after the final verified merge', ()
     assert.equal(success.hidden, true, 'an assigned but unverified task keeps the image hidden');
     updateTasks('merged', 'previously-sent');
     assert.equal(success.hidden, true, 'a previously sent task is not itself a verified merge');
-    updateTasks('merged', 'merged');
+    onChange({
+      chatDispatcherState: { newValue: { version: 3, paused: true, taskSummary: { total: 2, merged: 2 }, workers: [], events: [] } },
+      chatDispatcherTasks: { newValue: [{ status: 'merged' }, { status: 'merged' }] },
+    }, 'local');
     assert.equal(success.hidden, false);
+    onChange({ chatDispatcherState: { newValue: { version: 3, paused: true, workers: [], events: [] } } }, 'local');
+    assert.equal(success.hidden, false, 'worker-only writes retain the checklist');
     assert.equal(success.querySelector('img').getAttribute('src'), 'artwork/chat-dispatcher.jpg');
     updateTasks('pending');
     assert.equal(success.hidden, true, 'a new dispatch clears the previous success image');
