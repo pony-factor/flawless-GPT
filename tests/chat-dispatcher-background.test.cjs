@@ -537,6 +537,87 @@ test('publishing preference can only change while paused', async t => {
 });
 
 
+test('worker limits are paused-only integers and default to ten', async t => {
+  const h = await harness(t);
+  assert.equal((await h.module.readState()).workerLimit, 10);
+  await assert.rejects(h.module.command({ type: 'preferences', workerLimit: 3 }), /Pause/);
+  h.state().paused = true;
+  for (const value of [0, 21, 1.5, '3', null]) {
+    await assert.rejects(h.module.command({ type: 'preferences', workerLimit: value }), /whole number/);
+  }
+  for (const value of [1, 20, 3]) {
+    await h.module.command({ type: 'preferences', workerLimit: value });
+    assert.equal((await h.module.readState()).workerLimit, value);
+  }
+});
+
+test('a smaller initial pool dispatches and expands without replacing existing workers or Project', async t => {
+  const h = await harness(t, { busy: true });
+  const home = 'https://chatgpt.com/g/g-p-' + 'a'.repeat(32) + '-project/project';
+  h.state().paused = true;
+  h.state().workers = [];
+  await h.sandbox.chrome.storage.local.set({ chatDispatcherProjectUrl: home });
+  await h.module.command({ type: 'preferences', workerLimit: 3 });
+  const created = [];
+  h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: created.length }; };
+  await h.module.command({ type: 'start' });
+  assert.equal(h.state().workers.length, 3);
+  const original = structuredClone(h.state().workers);
+  await h.sandbox.chrome.storage.local.set({ chatDispatcherProjectUrl: '' });
+  h.state().paused = true;
+  await h.module.command({ type: 'preferences', workerLimit: 5 });
+  await h.module.command({ type: 'start' });
+  assert.equal(created.length, 5);
+  assert.ok(created.every(tab => tab.url === home && tab.active === false));
+  assert.deepEqual(h.state().workers.slice(0, 3), original);
+  assert.equal(new Set(h.state().workers.map(w => w.slot)).size, 5);
+  h.state().workers.forEach((worker, index) => {
+    worker.fresh = false;
+    worker.url = h.snapshots[index].url;
+  });
+  await h.module.tick();
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:snapshot').length, 5);
+});
+
+test('shrinking drains verified and idle workers without closing tabs or losing history', async t => {
+  const h = await harness(t, { busy: true });
+  h.state().paused = true;
+  const old = h.state().workers[9];
+  old.phase = 'merged';
+  old.taskId = 'finished';
+  h.state().tasks.push({ id: 'finished', prompt: 'Done', status: 'merged', chatUrl: old.url });
+  h.snapshots[9].active = false;
+  Object.assign(h.state().workers[8], { phase: 'ready', taskId: null });
+  // This ready worker is still busy with manually initiated work.
+  h.sandbox.chrome.tabs.remove = async () => assert.fail('reduction must never close a tab');
+  await h.module.command({ type: 'preferences', workerLimit: 8 });
+  await h.module.command({ type: 'start' });
+  await h.module.tick();
+  assert.equal(h.state().workers.length, 9);
+  assert.equal(h.state().workers.some(w => w.slot === 10), false);
+  assert.equal(h.state().workers.some(w => w.slot === 9), true);
+  assert.equal(h.state().tasks.find(t => t.id === 'finished').chatUrl, old.url);
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:prepare').length, 0);
+  h.snapshots[8].active = false;
+  await h.module.tick();
+  assert.equal(h.state().workers.length, 8);
+  assert.equal(h.state().workers.some(w => w.slot === 9), false);
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:observe' && c.enabled === false).length, 2);
+});
+
+test('oversized pools retain uncertain reservations and do not start new work', async t => {
+  const h = await harness(t, { busy: true });
+  h.state().paused = true;
+  h.state().workers[9].phase = 'review';
+  h.state().workers[9].reservation = { nonce: 'uncertain', kind: 'follow-up' };
+  await h.module.command({ type: 'preferences', workerLimit: 1 });
+  await h.module.command({ type: 'start' });
+  await h.module.tick();
+  assert.equal(h.state().workers.length, 10);
+  assert.equal(h.state().workers[9].reservation.nonce, 'uncertain');
+  assert.equal(h.calls.some(c => c.type === 'ghrc-chat-dispatcher:prepare'), false);
+});
+
 test('first Start creates ten fresh tabs, and resume reuses them', async t => {
   const h = await harness(t);
   const state = h.state(); state.paused = true; state.workers = [];

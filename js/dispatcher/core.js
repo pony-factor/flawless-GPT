@@ -2,6 +2,10 @@
 "use strict";
 const SETTLE_MS = 1500;
 const POOL_SIZE = 10;
+const MIN_WORKERS = 1;
+const MAX_WORKERS = 20;
+const validWorkerLimit = value => Number.isInteger(value) && value >= MIN_WORKERS && value <= MAX_WORKERS;
+const workerLimit = state => validWorkerLimit(state?.workerLimit) ? state.workerLimit : POOL_SIZE;
 const JOBS_PER_CHAT = 3;
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const PROJECT_SEGMENT = 'g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?';
@@ -163,7 +167,7 @@ function shouldRotate(tasks, worker) {
     task.status === 'merged' && task.chatUrl === worker.url).length >= JOBS_PER_CHAT;
 }
 
-const api = { SETTLE_MS, POOL_SIZE, JOBS_PER_CHAT, REPOSITORY, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, checklistManifest, scopedPrompt, mergeReminder, canAssign, shouldRotate };
+const api = { SETTLE_MS, POOL_SIZE, MIN_WORKERS, MAX_WORKERS, validWorkerLimit, workerLimit, JOBS_PER_CHAT, REPOSITORY, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, checklistManifest, scopedPrompt, mergeReminder, canAssign, shouldRotate };
 globalThis.__ghrcDispatcherCore = api;
 if (typeof module !== "undefined") module.exports = api;
 })();

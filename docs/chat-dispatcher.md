@@ -4,12 +4,12 @@ Open the pony artwork button at the upper right of the Flawless repository dashb
 
 ## Optional Project destination
 
-In Flawless settings or the popup, directly below **Show Bulk merge button**, paste the URL of an existing ChatGPT Project (ending in `/project`). Leave the field empty for ordinary ChatGPT chats. A new pool saves that destination for its ten fresh tabs and subsequent rotations; changing the global setting does not move existing chats or change a running pool. Detach a paused pool and start a new one to apply a different destination. The dashboard shows the pool destination. If ChatGPT navigates a worker outside the expected Project, the slot stops for review rather than silently sending in an ordinary chat.
+In Flawless settings or the popup, directly below **Show Bulk merge button**, paste the URL of an existing ChatGPT Project (ending in `/project`). Leave the field empty for ordinary ChatGPT chats. A new pool saves that destination for its configured worker tabs and subsequent rotations; changing the global setting does not move existing chats or change a running pool. Detach a paused pool and start a new one to apply a different destination. The dashboard shows the pool destination. If ChatGPT navigates a worker outside the expected Project, the slot stops for review rather than silently sending in an ordinary chat.
 
 ## Start or resume
 
 1. Enter the target GitHub repository as `owner/repository`. While paused, either **paste checklist items** into the dashboard and select **Import incomplete items**, or import a JSON task manifest. The Studio manifest format remains supported; previously submitted tasks stay excluded from new assignments. A pasted Markdown checklist accepts `- [ ]` and `- [x]` entries, numbered checkboxes, ordinary bullet lists, and one task per line. Completed `[x]` items are skipped; Markdown headings are copied into each task as section context.
-2. Press **Start**. On the first start, the dispatcher opens ten fresh ChatGPT tabs automatically. It reuses those same ten chats for later tasks after verified merges. Resuming an existing pool keeps its current chats. Every slot works independently: a busy chat stays untouched, while a completed chat can move to its next task after merge verification.
+2. Press **Start**. On the first start, the dispatcher opens the configured number of fresh ChatGPT tabs (ten by default). It reuses those chats for later tasks after verified merges. Resuming an existing pool keeps its current chats. Every slot works independently: a busy chat stays untouched, while a completed chat can move to its next task after merge verification.
 
 The dashboard displays the full artwork once GitHub has verified every task's merge. Once all tasks and outstanding worker assignments are verified, the session automatically pauses and disconnects its worker observers. Pausing also cancels pending observer wakes without closing chats or interrupting their work; Start enables observation again. Ordinary chats do not observe dispatcher mutations.
 
@@ -17,7 +17,7 @@ Under **Other dispatcher sessions**, select a saved session to switch to it in t
 **Pause** immediately prevents further submissions. Browser startup and extension updates leave the dispatcher paused. Closing the dashboard does not stop a running dispatcher; its extension worker and periodic alarm continue in the background.
 
 
-The pasted checklist is **not** sent immediately. Import replaces the currently unassigned task list and Start controls dispatch. Each unchecked line becomes a separate implementation task and proposed PR. For changes with dependencies or shared files, consolidate related checklist lines into a focused task before importing; ten slots can otherwise start concurrently. Input is preserved if validation or import fails. The JSON manifest import continues to work unchanged.
+The pasted checklist is **not** sent immediately. Import replaces the currently unassigned task list and Start controls dispatch. Each unchecked line becomes a separate implementation task and proposed PR. For changes with dependencies or shared files, consolidate related checklist lines into a focused task before importing; multiple slots can otherwise start concurrently. Input is preserved if validation or import fails. The JSON manifest import continues to work unchanged.
 
 ## When a slot advances
 
@@ -41,6 +41,10 @@ Bulk-merge task prompts and merge follow-ups tell ChatGPT to keep routine CI pol
 The optional **Prefer Codex Pony** setting asks implementation chats to use their configured Codex Pony/Kefania publishing tool. It cannot change a chat's GitHub credentials or guarantee the author identity. If that tool is unavailable, the prompt permits the authorized GitHub workflow and asks the chat to report the identity it used.
 
 An idle chat without confirmation receives at most one follow-up asking it to finish its existing task. It receives no new checklist task until its merges are verified. This follow-up goes through the same interruption checks as a normal task.
+
+## Worker concurrency
+
+Each session has a **Concurrent worker tabs** slider from one to twenty, with ten as the default for new and existing sessions. Pause before adjusting it, then press Start. Increasing the target opens only the missing tabs in the original pool destination. Decreasing it stops new assignments while the pool exceeds the target; running tasks and unresolved reservations stay protected until their workers can retire. Eligible idle or verified workers are detached, not closed, and their task history is retained. The dashboard shows both the actual and target counts during reduction. Close detached tabs manually if you want to reclaim their browser memory.
 
 ## Checklist storage
 

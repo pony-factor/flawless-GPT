@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const { POOL_SIZE, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, REPOSITORY, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, scopedPrompt, mergeReminder, canAssign, shouldRotate } = globalThis.__ghrcDispatcherCore;
+const { POOL_SIZE, MIN_WORKERS, MAX_WORKERS, validWorkerLimit, workerLimit, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, REPOSITORY, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, scopedPrompt, mergeReminder, canAssign, shouldRotate } = globalThis.__ghrcDispatcherCore;
 
 const temporaryChat = url => /^https:\/\/chatgpt\.com\/(?:g\/g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?\/)?c\/local-chatgpt(?:%3a|:)[A-Za-z0-9-]+(?:[?#].*)?$/i.test(url || '');
 const workerHome = state => state.projectUrl || HOME;
@@ -18,7 +18,7 @@ const SESSION_ID = /^(?:legacy|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[
 const stateKey = id => id === 'legacy' ? 'chatDispatcherState' : `chatDispatcherState:${id}`;
 const tasksKey = id => id === 'legacy' ? 'chatDispatcherTasks' : `chatDispatcherTasks:${id}`;
 const pausedKey = id => id === 'legacy' ? 'chatDispatcherPaused' : `chatDispatcherPaused:${id}`;
-const blank = id => ({ id, version: 2, paused: true, repository: '', replaceExistingDrafts: false, tasks: [], workers: [], events: [] });
+const blank = id => ({ id, version: 2, paused: true, repository: '', replaceExistingDrafts: false, workerLimit: POOL_SIZE, tasks: [], workers: [], events: [] });
 const serials = new Map();
 const pauseRequested = new Set();
 const pauseEpoch = new Map();
@@ -154,6 +154,7 @@ function pruneWorkerBookkeeping(state) {
 function metadataFrom(values, id) {
   const state = values[stateKey(id)] || blank(id);
   state.id = id;
+  state.workerLimit = workerLimit(state);
   if (values[pausedKey(id)] || pauseRequested.has(id)) state.paused = true;
   return state;
 }
@@ -213,7 +214,7 @@ async function listSessions() {
     const state = await readMetadata(id);
     const summary = state.taskSummary || summarizeTasks(state.tasks || []);
     sessions.push({ id, repository: state.repository, paused: state.paused, tasks: summary.total,
-      merged: summary.merged, workers: state.workers.length });
+      merged: summary.merged, workers: state.workers.length, workerLimit: workerLimit(state) });
   }
   return sessions;
 }
@@ -407,14 +408,30 @@ async function verify(confirmation) {
     mergeCommit: pr.merged === true ? pr.merge_commit_sha : null };
 }
 
+// A smaller target drains the existing pool without discarding assignments or
+// closing browser tabs. No new assignment is made while the pool is oversized.
+const draining = state => state.workers.length > workerLimit(state);
+async function retireWorker(state, worker) {
+  if (!draining(state) || worker.reservation || worker.rotation
+    || !(worker.phase === 'merged' || (worker.phase === 'ready' && !worker.taskId))
+    || await isPaused(state.id)) return false;
+  await deactivateObservers({ workers: [worker] });
+  state.workers = state.workers.filter(candidate => candidate !== worker);
+  log(state, `Slot ${worker.slot}: retired during pool reduction; chat left open at ${worker.url}.`);
+  await save(state);
+  return true;
+}
+
 async function tick(id = 'legacy') {
   const state = await readState(id);
-  if (state.paused || state.workers.length !== POOL_SIZE) return;
+  if (state.paused || state.workers.length < workerLimit(state)
+    || state.workers.some(worker => worker.phase === 'opening' || !worker.tabId)) return;
   // Migrate once before repeated pause checks so they never load the checklist.
   if (dirtyTasks.has(state)) await save(state);
   try {
-    for (const worker of state.workers) {
-      if (await isPaused(id) || sessionComplete(state)) return;
+    const workers = draining(state) ? [...state.workers].sort((a, b) => b.slot - a.slot) : [...state.workers];
+    for (const worker of workers) {
+      if (await isPaused(id) || (!draining(state) && sessionComplete(state))) return;
       if (worker.phase === 'review' && worker.reservation?.kind === 'task') {
         // Recovery observes exact task merge proof only; it never retries a send.
         try {
@@ -502,7 +519,7 @@ async function tick(id = 'legacy') {
           }
           const merged = worker.pendingTaskIds.every(id => worker.verifiedTaskIds.includes(id));
           if (merged) worker.phase = 'merged';
-          if (sessionComplete(state)) {
+          if (!draining(state) && sessionComplete(state)) {
             await save(state);
             return;
           }
@@ -516,6 +533,12 @@ async function tick(id = 'legacy') {
             await save(state);
             continue;
           }
+        }
+        if (draining(state)) {
+          if (await retireWorker(state, worker)) continue;
+          if (canAssign(worker)) worker.activity = 'Waiting for pool reduction';
+          await save(state);
+          continue;
         }
         if (canAssign(worker) && !draftBlocksDispatch(state, observed)) {
           if (shouldRotate(state.tasks, worker)) {
@@ -544,7 +567,7 @@ async function tick(id = 'legacy') {
   } finally {
     // Pause bypasses the session queue. Repeat cleanup after any in-flight tick
     // so a snapshot that raced with Pause cannot leave an observer enabled.
-    if (sessionComplete(state) && !state.paused && !pauseRequested.has(id)) {
+    if (!draining(state) && sessionComplete(state) && !state.paused && !pauseRequested.has(id)) {
       state.paused = true;
       log(state, 'All tasks verified. Dispatcher observation stopped.');
       await save(state);
@@ -563,6 +586,10 @@ async function command(message, id = 'legacy') {
   if (message.type === 'sessions') return { ok: true, sessions: await listSessions() };
   if (message.type === 'preferences') {
     if (!state.paused) throw Error('Pause before changing dispatcher preferences.');
+    if ('workerLimit' in message) {
+      if (!validWorkerLimit(message.workerLimit)) throw Error(`Choose a whole number of workers from ${MIN_WORKERS} to ${MAX_WORKERS}.`);
+      state.workerLimit = message.workerLimit;
+    }
     if ('preferCodexPony' in message) {
       if (typeof message.preferCodexPony !== 'boolean') throw Error('Invalid publishing preference.');
       state.preferCodexPony = message.preferCodexPony;
@@ -594,7 +621,8 @@ async function command(message, id = 'legacy') {
   if (message.type === 'bind') {
     if (!state.paused) throw Error('Pause before changing the pool.');
     if (state.workers.length) throw Error('Reset the existing pool before rebinding.');
-    if (!Array.isArray(message.tabIds) || message.tabIds.length !== POOL_SIZE || new Set(message.tabIds).size !== POOL_SIZE) throw Error('Select exactly ten different conversation tabs.');
+    const limit = workerLimit(state);
+    if (!Array.isArray(message.tabIds) || message.tabIds.length !== limit || new Set(message.tabIds).size !== limit) throw Error(`Select exactly ${limit} different conversation tabs.`);
     // Prevent two independent dispatchers from controlling the same browser tab.
     for (const otherId of await sessionIds()) {
       if (otherId === id) continue;
@@ -623,30 +651,40 @@ async function command(message, id = 'legacy') {
     state.workers = workers;
     const firstProject = projectId(workers[0].url);
     state.projectUrl = firstProject && workers.every(worker => matchesConversation(worker.url, workers[0].url)) ? HOME + 'g/' + firstProject + '/project' : '';
-    log(state, 'Adopted ten existing chats. No prompts were sent.');
+    log(state, `Adopted ${workers.length} existing chats. No prompts were sent.`);
     await save(state);
     return { ok: true };
   }
   if (message.type === 'start') {
     if (message.pauseEpoch !== undefined && message.pauseEpoch !== (pauseEpoch.get(id) || 0)) throw Error('Start was canceled by Pause.');
     if (state.workers.some(worker => worker.phase === 'opening' || !worker.tabId)) throw Error('Pool creation was interrupted. Pause and detach the incomplete pool before starting again.');
-    if (state.workers.length && state.workers.length !== POOL_SIZE) throw Error('The pool is incomplete. Pause and detach it before starting again.');
     if (!state.tasks.some(task => task.status === 'pending') && !state.workers.length) throw Error('Import checklist tasks first.');
     await githubRead(state.repository);
-    if (!state.workers.length) {
-      const home = await configuredHome();
-      state.projectUrl = home === HOME ? '' : home;
-      // Persist each opening reservation before creating a tab. A crash never replays it.
-      state.workers = Array.from({ length: POOL_SIZE }, (_, i) => ({ slot: i + 1, phase: 'opening', fresh: true }));
+    const limit = workerLimit(state);
+    if (state.workers.length < limit) {
+      if (!state.workers.length) {
+        const home = await configuredHome();
+        state.projectUrl = home === HOME ? '' : home;
+      }
+      // Reserve new slots durably before creating tabs. Existing worker IDs,
+      // recovery records, and the original Project destination are retained.
+      const used = new Set(state.workers.map(worker => worker.slot));
+      const additions = [];
+      for (let slot = 1; state.workers.length + additions.length < limit; slot++) {
+        if (used.has(slot)) continue;
+        additions.push({ slot, phase: 'opening', fresh: true });
+      }
+      state.workers.push(...additions);
       await save(state);
-      for (const worker of state.workers) {
+      for (const worker of additions) {
         if (message.pauseEpoch !== undefined && message.pauseEpoch !== (pauseEpoch.get(id) || 0)) throw Error('Start was canceled by Pause.');
         const tab = await chrome.tabs.create({ url: workerHome(state), active: false });
         Object.assign(worker, { tabId: tab.id, url: workerHome(state), phase: 'ready', reminderSent: false });
         await save(state);
       }
-      log(state, 'Created ten fresh chats. These same chats will be reused after verified merges.');
+      log(state, `Created ${additions.length} fresh chats. Existing workers are retained.`);
     }
+    if (draining(state)) log(state, `Reducing the pool to ${limit} workers after current assignments finish.`);
     if (message.pauseEpoch !== undefined && message.pauseEpoch !== (pauseEpoch.get(id) || 0)) throw Error('Start was canceled by Pause.');
     pauseRequested.delete(id);
     persistedPauseEpoch.delete(id);

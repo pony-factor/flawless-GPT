@@ -145,6 +145,45 @@ test('unconnected dashboard preview cannot dispatch tasks', () => {
   }
 });
 
+test('dashboard worker limit updates the slider, count, and worker cards', async () => {
+  const { JSDOM } = require('jsdom');
+  const html = fs.readFileSync(path.join(root, 'chat-dispatcher.html'), 'utf8');
+  const script = fs.readFileSync(path.join(root, 'js/dispatcher/dashboard.js'), 'utf8');
+  const dom = new JSDOM(html, { url: 'https://example.test/chat-dispatcher.html?session=legacy', runScripts: 'outside-only' });
+  const { window } = dom;
+  const messages = [];
+  let onChange;
+  let state = { paused: true, workerLimit: 3, tasks: [{ status: 'pending' }], workers: [], events: [] };
+  try {
+    window.chrome = { runtime: { id: 'test', sendMessage: async message => {
+      messages.push(message);
+      if (message.type === 'ghrc-chat-dispatcher:preferences') { state = { ...state, workerLimit: message.workerLimit }; return { ok: true }; }
+      if (message.type === 'ghrc-chat-dispatcher:state') return { ok: true, state };
+      return { ok: true, sessions: [] };
+    } }, storage: { onChanged: { addListener: listener => { onChange = listener; } } } };
+    window.eval(script);
+    await new Promise(resolve => setImmediate(resolve));
+    const slider = window.document.getElementById('worker-limit');
+    const count = window.document.getElementById('active-count');
+    const cards = () => window.document.querySelectorAll('#workers .worker').length;
+    assert.equal(slider.value, '3');
+    assert.equal(count.textContent, '0 / 3');
+    assert.equal(cards(), 3);
+    slider.value = '5';
+    slider.dispatchEvent(new window.Event('input'));
+    assert.equal(window.document.getElementById('worker-limit-value').textContent, '5');
+    slider.dispatchEvent(new window.Event('change'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(messages.some(message => message.type === 'ghrc-chat-dispatcher:preferences' && message.workerLimit === 5));
+    assert.equal(cards(), 5);
+    state = { ...state, workerLimit: 2, paused: false, workers: Array.from({ length: 4 }, (_, i) => ({ slot: i + 1, tabId: i + 1, phase: 'running' })) };
+    onChange({ chatDispatcherState: { newValue: state } }, 'local');
+    assert.equal(count.textContent, '4 / 2');
+    assert.equal(cards(), 4, 'show draining workers rather than hiding assignments');
+    assert.equal(slider.disabled, true);
+  } finally { window.close(); }
+});
+
 test('the full dispatcher still appears only after the final verified merge', () => {
   const { JSDOM } = require('jsdom');
   const html = fs.readFileSync(path.join(root, 'chat-dispatcher.html'), 'utf8');
