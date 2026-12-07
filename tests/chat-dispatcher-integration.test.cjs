@@ -184,6 +184,38 @@ test('dashboard worker limit updates the slider, count, and worker cards', async
   } finally { window.close(); }
 });
 
+test('dashboard offers explicit window recovery only when the pin needs review', async () => {
+  const { JSDOM } = require('jsdom');
+  const html = fs.readFileSync(path.join(root, 'chat-dispatcher.html'), 'utf8');
+  const script = fs.readFileSync(path.join(root, 'js/dispatcher/dashboard.js'), 'utf8');
+  const dom = new JSDOM(html, { url: 'https://example.test/chat-dispatcher.html?session=legacy', runScripts: 'outside-only' });
+  const { window } = dom;
+  const messages = [];
+  let onChange;
+  let state = { paused: true, tasks: [{ status: 'pending' }], workers: [], events: [], workerWindowId: 11, windowIssue: null };
+  try {
+    window.chrome = { runtime: { id: 'test', sendMessage: async message => {
+      messages.push(message);
+      if (message.type === 'ghrc-chat-dispatcher:confirm-window') { state = { ...state, windowIssue: null, workerWindowId: 22 }; return { ok: true }; }
+      if (message.type === 'ghrc-chat-dispatcher:state') return { ok: true, state };
+      return { ok: true, sessions: [] };
+    } }, storage: { onChanged: { addListener: listener => { onChange = listener; } } } };
+    window.eval(script);
+    await new Promise(resolve => setImmediate(resolve));
+    const recovery = window.document.getElementById('confirm-window');
+    assert.equal(recovery.hidden, true);
+    state = { ...state, windowIssue: 'Original worker window closed.' };
+    onChange({ chatDispatcherState: { newValue: state } }, 'local');
+    assert.equal(recovery.hidden, false);
+    assert.equal(window.document.getElementById('start').disabled, true);
+    recovery.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(messages.some(message => message.type === 'ghrc-chat-dispatcher:confirm-window'));
+    assert.equal(recovery.hidden, true);
+    assert.equal(window.document.getElementById('start').disabled, false);
+  } finally { window.close(); }
+});
+
 test('the full dispatcher still appears only after the final verified merge', () => {
   const { JSDOM } = require('jsdom');
   const html = fs.readFileSync(path.join(root, 'chat-dispatcher.html'), 'utf8');

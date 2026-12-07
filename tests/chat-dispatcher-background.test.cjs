@@ -10,6 +10,8 @@ async function harness(t, { confirmed = false, merged = true, busy = false, afte
   const sandbox = { Date, URL, AbortSignal, structuredClone, console, crypto: webcrypto, __GHRC_DISPATCHER_TEST__: {} };
   const calls = [];
   let handler;
+  let windowRemoved;
+  const openWindows = new Set([11, 22, 33]);
   let pausedFlag = false;
   const sessionStorage = {};
   const reads = [], writes = [];
@@ -24,7 +26,7 @@ async function harness(t, { confirmed = false, merged = true, busy = false, afte
     reply: confirmed ? `MERGE_CONFIRMED task-0059 https://github.com/example/project/pull/27 ${sha}` : 'PR is open.' }));
   const event = { addListener() {} };
   sandbox.chrome = {
-    storage: { local: { get: async keys => {
+    storage: { session: { get: async () => ({ chatDispatcherWindowEpoch: 'fixture-browser' }), set: async () => {} }, local: { get: async keys => {
       reads.push([...keys]);
       let legacy = structuredClone(state);
       if (splitLegacy && legacy) delete legacy.tasks;
@@ -54,7 +56,11 @@ async function harness(t, { confirmed = false, merged = true, busy = false, afte
     runtime: { id: 'test', getURL: path => `chrome-extension://test/${path}`, onMessage: { addListener: fn => { handler = fn; } }, onStartup: event, onInstalled: event },
     scripting: { executeScript: async () => {} },
     action: { onClicked: event }, alarms: { create: async () => {}, onAlarm: event },
-    tabs: { onRemoved: event, get: async id => ({ id, url: snapshots[id - 1].url }),
+    windows: { get: async id => {
+      if (!openWindows.has(id)) throw Error('Window closed');
+      return { id, type: 'normal' };
+    }, onRemoved: { addListener: listener => { windowRemoved = listener; } } },
+    tabs: { onRemoved: event, get: async id => ({ id, windowId: 11, url: snapshots[id - 1].url }),
       sendMessage: async (id, message) => {
         calls.push({ id, ...message });
         if (message.type === 'ghrc-chat-dispatcher:snapshot') return { ...snapshots[id - 1], observedAt: Date.now() };
@@ -70,7 +76,7 @@ async function harness(t, { confirmed = false, merged = true, busy = false, afte
   for (const file of ['../js/dispatcher/core.js', '../js/dispatcher/background.js'])
     vm.runInContext(readFileSync(path.join(__dirname, file), 'utf8'), sandbox);
   return { module: sandbox.__GHRC_DISPATCHER_TEST__, calls, snapshots, state: () => state, handler: () => handler,
-    sessionStorage, sandbox, reads, writes };
+    sessionStorage, sandbox, reads, writes, openWindows, closeWindow: id => { openWindows.delete(id); windowRemoved(id); } };
 
 }
 
@@ -223,6 +229,8 @@ test('a blocked tick does not block another dispatcher session', async t => {
   const other = '55555555-5555-4555-8555-555555555555';
   const state = structuredClone(h.state());
   state.id = other;
+  state.workerWindowId = 22;
+  state.workerWindowEpoch = 'fixture-browser';
   state.workers.forEach(worker => { worker.tabId += 10; });
   h.sessionStorage.chatDispatcherSessionIds = [other];
   h.sessionStorage['chatDispatcherState:' + other] = state;
@@ -559,14 +567,14 @@ test('a smaller initial pool dispatches and expands without replacing existing w
   await h.sandbox.chrome.storage.local.set({ chatDispatcherProjectUrl: home });
   await h.module.command({ type: 'preferences', workerLimit: 3 });
   const created = [];
-  h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: created.length }; };
-  await h.module.command({ type: 'start' });
+  h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: created.length, windowId: options.windowId }; };
+  await h.module.command({ type: 'start', dashboardWindowId: 11 });
   assert.equal(h.state().workers.length, 3);
   const original = structuredClone(h.state().workers);
   await h.sandbox.chrome.storage.local.set({ chatDispatcherProjectUrl: '' });
   h.state().paused = true;
   await h.module.command({ type: 'preferences', workerLimit: 5 });
-  await h.module.command({ type: 'start' });
+  await h.module.command({ type: 'start', dashboardWindowId: 11 });
   assert.equal(created.length, 5);
   assert.ok(created.every(tab => tab.url === home && tab.active === false));
   assert.deepEqual(h.state().workers.slice(0, 3), original);
@@ -591,7 +599,7 @@ test('shrinking drains verified and idle workers without closing tabs or losing 
   // This ready worker is still busy with manually initiated work.
   h.sandbox.chrome.tabs.remove = async () => assert.fail('reduction must never close a tab');
   await h.module.command({ type: 'preferences', workerLimit: 8 });
-  await h.module.command({ type: 'start' });
+  await h.module.command({ type: 'start', dashboardWindowId: 11 });
   await h.module.tick();
   assert.equal(h.state().workers.length, 9);
   assert.equal(h.state().workers.some(w => w.slot === 10), false);
@@ -611,11 +619,108 @@ test('oversized pools retain uncertain reservations and do not start new work', 
   h.state().workers[9].phase = 'review';
   h.state().workers[9].reservation = { nonce: 'uncertain', kind: 'follow-up' };
   await h.module.command({ type: 'preferences', workerLimit: 1 });
-  await h.module.command({ type: 'start' });
+  await h.module.command({ type: 'start', dashboardWindowId: 11 });
   await h.module.tick();
   assert.equal(h.state().workers.length, 10);
   assert.equal(h.state().workers[9].reservation.nonce, 'uncertain');
   assert.equal(h.calls.some(c => c.type === 'ghrc-chat-dispatcher:prepare'), false);
+});
+
+test('initial worker creation uses the actual dashboard sender window, and expansion ignores dashboard focus', async t => {
+  const h = await harness(t, { busy: true });
+  h.state().paused = true;
+  h.state().workers = [];
+  await h.module.command({ type: 'preferences', workerLimit: 2 });
+  const created = [];
+  h.sandbox.chrome.tabs.create = async options => {
+    created.push(options);
+    return { id: created.length, windowId: options.windowId };
+  };
+  // Prevent the automatic post-Start tick from needing fresh-page fixture URLs.
+  const sender = { id: 'test', url: 'chrome-extension://test/chat-dispatcher.html', tab: { windowId: 22 } };
+  const response = await new Promise(resolve => h.handler()({
+    type: 'ghrc-chat-dispatcher:start', dashboardWindowId: 33,
+  }, sender, resolve));
+  assert.equal(response.ok, true);
+  await h.module.locked('legacy', () => {});
+  assert.equal(h.state().workerWindowId, 22);
+  assert.deepEqual(created.map(tab => tab.windowId), [22, 22]);
+  h.state().paused = true;
+  await h.module.command({ type: 'preferences', workerLimit: 3 });
+  await h.module.command({ type: 'start', dashboardWindowId: 33 });
+  assert.deepEqual(created.map(tab => tab.windowId), [22, 22, 22]);
+});
+
+test('legacy migration uses the earliest surviving worker window rather than the dashboard', async t => {
+  const h = await harness(t, { busy: true });
+  const get = h.sandbox.chrome.tabs.get;
+  h.sandbox.chrome.tabs.get = async id => {
+    if (id === 1) throw Error('Tab closed');
+    return { ...await get(id), windowId: id === 2 ? 22 : 33 };
+  };
+  h.state().paused = true;
+  await h.module.command({ type: 'start', dashboardWindowId: 11 });
+  assert.equal(h.state().workerWindowId, 22);
+  assert.equal(h.state().workerWindowEpoch, 'fixture-browser');
+});
+
+test('closed original window pauses and never opens in a focused fallback', async t => {
+  const h = await harness(t, { busy: true });
+  await h.module.tick();
+  assert.equal(h.state().workerWindowId, 11);
+  h.closeWindow(11);
+  await new Promise(resolve => setImmediate(resolve));
+  await h.module.locked('legacy', () => {});
+  assert.equal(h.state().paused, true);
+  assert.match(h.state().windowIssue, /original worker window closed/i);
+  h.sandbox.chrome.tabs.create = async () => assert.fail('must not open in another window');
+  await assert.rejects(h.module.command({ type: 'start', dashboardWindowId: 22 }), /Confirm a new window/);
+  const assignments = h.state().workers.map(w => w.taskId);
+  const sender = { id: 'test', url: 'chrome-extension://test/chat-dispatcher.html', tab: { windowId: 22 } };
+  const confirmed = await new Promise(resolve => h.handler()({ type: 'ghrc-chat-dispatcher:confirm-window', dashboardWindowId: 33 }, sender, resolve));
+  assert.equal(confirmed.ok, true);
+  assert.equal(h.state().workerWindowId, 22);
+  assert.equal(h.state().windowIssue, null);
+  assert.deepEqual(h.state().workers.map(w => w.taskId), assignments);
+});
+
+test('a stale browser-session window ID requires explicit confirmation even when reused', async t => {
+  const h = await harness(t, { busy: true });
+  Object.assign(h.state(), { workerWindowId: 11, workerWindowEpoch: 'previous-browser' });
+  await h.module.tick();
+  assert.equal(h.state().paused, true);
+  assert.match(h.state().windowIssue, /browser session changed/i);
+  assert.equal(h.calls.some(c => c.type === 'ghrc-chat-dispatcher:snapshot'), false);
+  await h.module.command({ type: 'confirm-window', dashboardWindowId: 22 });
+  assert.equal(h.state().workerWindowId, 22);
+  assert.equal(h.state().workerWindowEpoch, 'fixture-browser');
+});
+
+test('a missing dashboard window refuses first Start without creating tabs', async t => {
+  const h = await harness(t);
+  h.state().paused = true;
+  h.state().workers = [];
+  h.sandbox.chrome.tabs.create = async () => assert.fail('must not choose a focused window');
+  await assert.rejects(h.module.command({ type: 'start' }), /window could not be determined/);
+  assert.equal(h.state().workers.length, 0);
+});
+
+test('a replacement that leaves the pinned window cannot close the original chat', async t => {
+  const h = await harness(t, { confirmed: true });
+  const original = h.state().workers[0].url;
+  h.state().tasks.unshift({ id: 'prior-1', status: 'merged', chatUrl: original }, { id: 'prior-2', status: 'merged', chatUrl: original });
+  const created = [];
+  h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: 101, windowId: 11 }; };
+  const get = h.sandbox.chrome.tabs.get;
+  h.sandbox.chrome.tabs.get = async id => id === 101 ? { id, windowId: 22, url: 'https://chatgpt.com/' } : get(id);
+  h.sandbox.chrome.tabs.remove = async () => assert.fail('original must remain open');
+  await h.module.tick();
+  assert.equal(created.length, 1);
+  assert.equal(created[0].windowId, 11);
+  assert.equal(h.state().paused, true);
+  assert.equal(h.state().workers[0].tabId, 1);
+  assert.equal(h.state().workers[0].rotation.newTabId, 101);
+  assert.match(h.state().windowIssue, /outside the pinned worker window/);
 });
 
 test('first Start creates ten fresh tabs, and resume reuses them', async t => {
@@ -623,12 +728,12 @@ test('first Start creates ten fresh tabs, and resume reuses them', async t => {
   const state = h.state(); state.paused = true; state.workers = [];
   await h.sandbox.chrome.storage.local.set({ chatDispatcherState: state });
   const created = [];
-  h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: 100 + created.length }; };
-  await h.module.command({ type: 'start' });
+  h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: 100 + created.length, windowId: options.windowId }; };
+  await h.module.command({ type: 'start', dashboardWindowId: 11 });
   assert.equal(created.length, 10);
   assert.ok(created.every(tab => tab.url === 'https://chatgpt.com/' && tab.active === false));
   assert.ok(h.state().workers.every(worker => worker.fresh && worker.phase === 'ready'));
-  await h.module.command({ type: 'start' });
+  await h.module.command({ type: 'start', dashboardWindowId: 11 });
   assert.equal(created.length, 10);
 });
 
@@ -707,16 +812,17 @@ test('the third GitHub-verified job closes only the idle old chat and opens a fr
     { id: 'prior-2', status: 'merged', chatUrl: original },
   );
   const created = [], removed = [];
-  h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: 101, url: options.url }; };
+  h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: 101, windowId: options.windowId, url: options.url }; };
   h.sandbox.chrome.tabs.remove = async id => { removed.push(id); };
   const get = h.sandbox.chrome.tabs.get;
-  h.sandbox.chrome.tabs.get = async id => id === 101 ? { id, url: 'https://chatgpt.com/' } : get(id);
+  h.sandbox.chrome.tabs.get = async id => id === 101 ? { id, windowId: 11, url: 'https://chatgpt.com/' } : get(id);
   await h.module.tick();
   assert.equal(h.state().tasks.find(task => task.id === 'task-0059').status, 'merged');
   assert.equal(h.state().tasks.find(task => task.id === 'task-0060').status, 'pending');
   assert.equal(created.length, 1);
   assert.equal(created[0].url, 'https://chatgpt.com/');
   assert.equal(created[0].active, false);
+  assert.equal(created[0].windowId, 11);
   assert.deepEqual(removed, [1]);
   assert.equal(h.state().workers[0].tabId, 101);
   assert.equal(h.state().workers[0].url, 'https://chatgpt.com/');
@@ -747,9 +853,9 @@ test('interrupted rotation reuses the reserved new chat and never resends a job'
     { id: 'prior-2', status: 'merged', chatUrl: original },
   );
   let creations = 0, attempts = 0;
-  h.sandbox.chrome.tabs.create = async () => { creations++; return { id: 101 }; };
+  h.sandbox.chrome.tabs.create = async options => { creations++; return { id: 101, windowId: options.windowId }; };
   const get = h.sandbox.chrome.tabs.get;
-  h.sandbox.chrome.tabs.get = async id => id === 101 ? { id, url: 'https://chatgpt.com/' } : get(id);
+  h.sandbox.chrome.tabs.get = async id => id === 101 ? { id, windowId: 11, url: 'https://chatgpt.com/' } : get(id);
   h.sandbox.chrome.tabs.remove = async () => { if (++attempts === 1) throw Error('Closing the tab failed'); };
   await h.module.tick();
   assert.equal(h.state().workers[0].phase, 'rotating');
@@ -773,7 +879,7 @@ test('busy or drafted chats are not closed during rotation', async t => {
   );
   h.snapshots[0].draftPresent = true;
   let created = 0, closed = 0;
-  h.sandbox.chrome.tabs.create = async () => { created++; return { id: 101 }; };
+  h.sandbox.chrome.tabs.create = async options => { created++; return { id: 101, windowId: options.windowId }; };
   h.sandbox.chrome.tabs.remove = async () => { closed++; };
   await h.module.tick();
   assert.equal(created, 0);
@@ -781,7 +887,7 @@ test('busy or drafted chats are not closed during rotation', async t => {
   assert.equal(h.state().tasks.find(task => task.id === 'task-0060').status, 'pending');
   h.snapshots[0].draftPresent = false;
   const get = h.sandbox.chrome.tabs.get;
-  h.sandbox.chrome.tabs.get = async id => id === 101 ? { id, url: 'https://chatgpt.com/' } : get(id);
+  h.sandbox.chrome.tabs.get = async id => id === 101 ? { id, windowId: 11, url: 'https://chatgpt.com/' } : get(id);
   const send = h.sandbox.chrome.tabs.sendMessage;
   h.sandbox.chrome.tabs.sendMessage = async (id, msg) => {
     if (id === 1 && msg.type === 'ghrc-chat-dispatcher:snapshot' && created) h.snapshots[0].active = true;
@@ -825,9 +931,9 @@ test('two dispatchers can start their own ten-chat pools without cross-session c
       manifest: [{ id: name, prompt: 'Independent task' }] }, id);
   }
   let nextTab = 100;
-  h.sandbox.chrome.tabs.create = async options => ({ id: ++nextTab, url: options.url });
-  await h.module.command({ type: 'start' }, SESSION_A);
-  await h.module.command({ type: 'start' }, SESSION_B);
+  h.sandbox.chrome.tabs.create = async options => ({ id: ++nextTab, windowId: options.windowId, url: options.url });
+  await h.module.command({ type: 'start', dashboardWindowId: 11 }, SESSION_A);
+  await h.module.command({ type: 'start', dashboardWindowId: 11 }, SESSION_B);
   const first = (await h.module.command({ type: 'state' }, SESSION_A)).state;
   const second = (await h.module.command({ type: 'state' }, SESSION_B)).state;
   assert.equal(first.workers.length, 10);
@@ -936,13 +1042,13 @@ test('Project preference is captured at first Start and does not move the pool o
   const state = h.state(); state.paused = true; state.workers = [];
   await h.sandbox.chrome.storage.local.set({ chatDispatcherState: state, chatDispatcherProjectUrl: home });
   const created = [];
-  h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: 100 + created.length }; };
-  await h.module.command({ type: 'start' });
+  h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: 100 + created.length, windowId: options.windowId }; };
+  await h.module.command({ type: 'start', dashboardWindowId: 11 });
   assert.equal(h.state().projectUrl, home);
   assert.equal(created.length, 10);
   assert.ok(created.every(tab => tab.url === home && tab.active === false));
   await h.sandbox.chrome.storage.local.set({ chatDispatcherProjectUrl: '' });
-  await h.module.command({ type: 'start' });
+  await h.module.command({ type: 'start', dashboardWindowId: 11 });
   assert.equal(created.length, 10);
   assert.equal(h.state().projectUrl, home);
 });
@@ -960,10 +1066,10 @@ test('Project rotation retains the old tab if the new tab redirects outside its 
       { id: 'prior-2', status: 'merged', chatUrl: original },
     );
     const created = [], removed = [];
-    h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: 101 }; };
+    h.sandbox.chrome.tabs.create = async options => { created.push(options); return { id: 101, windowId: options.windowId }; };
     h.sandbox.chrome.tabs.remove = async id => { removed.push(id); };
     const get = h.sandbox.chrome.tabs.get;
-    h.sandbox.chrome.tabs.get = async id => id === 101 ? { id, url: redirect ? 'https://chatgpt.com/' : home } : get(id);
+    h.sandbox.chrome.tabs.get = async id => id === 101 ? { id, windowId: 11, url: redirect ? 'https://chatgpt.com/' : home } : get(id);
     await h.module.tick();
     assert.equal(created.length, 1);
     assert.equal(created[0].url, home);
@@ -977,7 +1083,7 @@ test('an invalid saved Project destination cannot open any workers', async t => 
   const state = h.state(); state.paused = true; state.workers = [];
   await h.sandbox.chrome.storage.local.set({ chatDispatcherState: state, chatDispatcherProjectUrl: 'https://example.com/project' });
   h.sandbox.chrome.tabs.create = async () => { assert.fail('invalid destination must never open a tab'); };
-  await assert.rejects(h.module.command({ type: 'start' }), /Invalid Chat Dispatcher Project URL/);
+  await assert.rejects(h.module.command({ type: 'start', dashboardWindowId: 11 }), /Invalid Chat Dispatcher Project URL/);
   assert.equal(h.state().workers.length, 0);
 });
 

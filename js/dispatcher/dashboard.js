@@ -88,6 +88,11 @@ function render() {
   if (destination) destination.textContent = state.workers.length
     ? state.projectUrl ? 'Project pool: ' + state.projectUrl.split('/')[4] : 'Ordinary ChatGPT pool'
     : 'New pools use your Flawless Project setting.';
+  $('worker-window-status').textContent = state.windowIssue || (Number.isInteger(state.workerWindowId)
+    ? 'New worker tabs stay in the pinned browser window.'
+    : 'The first Start pins the worker window.');
+  $('confirm-window').hidden = !state.windowIssue;
+  $('confirm-window').disabled = !connected || !state.paused;
   $('run-status').textContent = state.paused ? 'Paused' : 'Running';
   $('run-status').classList.toggle('live', !state.paused);
   const repository = state.repository || '';
@@ -112,7 +117,7 @@ function render() {
   $('manifest').disabled = !state.paused || !connected;
   $('checklist-text').disabled = !state.paused || !connected;
   $('import-checklist').disabled = !state.paused || !connected;
-  $('start').disabled = !connected || !state.paused || !state.tasks.length || state.workers.some(worker => worker.phase === 'opening' || !worker.tabId);
+  $('start').disabled = !connected || !state.paused || Boolean(state.windowIssue) || !state.tasks.length || state.workers.some(worker => worker.phase === 'opening' || !worker.tabId);
   $('pause').disabled = !connected || state.paused;
   $('reset').disabled = !connected || !state.paused || !state.workers.length;
   const mergedCount = state.tasks.filter(t => t.status === 'merged').length;
@@ -222,6 +227,7 @@ function initialize() {
     } catch (error) { notice(error.message); }
   });
   $('start').addEventListener('click', () => action({ type: 'start' }));
+  $('confirm-window').addEventListener('click', () => action({ type: 'confirm-window' }));
   $('pause').addEventListener('click', () => action({ type: 'pause' }));
   $('worker-limit').addEventListener('input', () => {
     $('worker-limit-value').textContent = $('worker-limit').value;

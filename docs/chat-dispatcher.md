@@ -42,6 +42,10 @@ The optional **Prefer Codex Pony** setting asks implementation chats to use thei
 
 An idle chat without confirmation receives at most one follow-up asking it to finish its existing task. It receives no new checklist task until its merges are verified. This follow-up goes through the same interruption checks as a normal task.
 
+## Browser window destination
+
+The first Start pins new workers to the dashboard's browser window. Expanding the pool or rotating chats opens inactive tabs in that same window, even when a different window is focused or the dashboard is opened elsewhere. Existing pools without a pin use the earliest surviving worker whose conversation identity matches; adopted pools use the first selected worker's window. Existing tabs are not moved. If the window closes or the browser session changes, dispatch pauses rather than opening tabs in an unrelated window. Open the dashboard in the intended window and select **Use this window for new workers**, then resume. Existing assignments and uncertain reservations remain intact; interrupted tab creation still requires review.
+
 ## Worker concurrency
 
 Each session has a **Concurrent worker tabs** slider from one to twenty, with ten as the default for new and existing sessions. Pause before adjusting it, then press Start. Increasing the target opens only the missing tabs in the original pool destination. Decreasing it stops new assignments while the pool exceeds the target; running tasks and unresolved reservations stay protected until their workers can retire. Eligible idle or verified workers are detached, not closed, and their task history is retained. The dashboard shows both the actual and target counts during reduction. Close detached tabs manually if you want to reclaim their browser memory.

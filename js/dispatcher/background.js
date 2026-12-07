@@ -4,6 +4,87 @@ const { POOL_SIZE, MIN_WORKERS, MAX_WORKERS, validWorkerLimit, workerLimit, CHAT
 
 const temporaryChat = url => /^https:\/\/chatgpt\.com\/(?:g\/g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?\/)?c\/local-chatgpt(?:%3a|:)[A-Za-z0-9-]+(?:[?#].*)?$/i.test(url || '');
 const workerHome = state => state.projectUrl || HOME;
+const validWindowId = id => Number.isInteger(id) && id >= 0;
+const WINDOW_EPOCH_KEY = 'chatDispatcherWindowEpoch';
+let windowEpochPromise;
+function browserWindowEpoch() {
+  if (!windowEpochPromise) windowEpochPromise = (async () => {
+    const values = await chrome.storage.session.get([WINDOW_EPOCH_KEY]);
+    if (typeof values[WINDOW_EPOCH_KEY] === 'string') return values[WINDOW_EPOCH_KEY];
+    const epoch = crypto.randomUUID();
+    await chrome.storage.session.set({ [WINDOW_EPOCH_KEY]: epoch });
+    return epoch;
+  })().catch(error => { windowEpochPromise = undefined; throw error; });
+  return windowEpochPromise;
+}
+async function availableWindow(id) {
+  if (!validWindowId(id)) return false;
+  try {
+    const window = await chrome.windows.get(id);
+    return window.id === id && window.type === 'normal';
+  } catch { return false; }
+}
+async function pinWorkerWindow(state, id) {
+  if (!await availableWindow(id)) throw Error('Open the dispatcher in the intended normal browser window.');
+  state.workerWindowId = id;
+  state.workerWindowEpoch = await browserWindowEpoch();
+  state.windowIssue = null;
+}
+async function pauseForWindow(state, reason) {
+  state.paused = true;
+  if (state.windowIssue !== reason) log(state, reason);
+  state.windowIssue = reason;
+  await save(state);
+  await deactivateObservers(state);
+}
+async function ensureWorkerWindow(state, dashboardWindowId) {
+  if (state.windowIssue) throw Error(state.windowIssue);
+  if (validWindowId(state.workerWindowId)) {
+    if (state.workerWindowEpoch !== await browserWindowEpoch()) {
+      const reason = 'The browser session changed. Confirm the worker window before resuming.';
+      await pauseForWindow(state, reason);
+      throw Error(reason);
+    }
+    if (!await availableWindow(state.workerWindowId)) {
+      const reason = 'The original worker window is unavailable. Confirm a new window before resuming.';
+      await pauseForWindow(state, reason);
+      throw Error(reason);
+    }
+    return;
+  }
+  // Migrate legacy pools from the first surviving, identity-matched worker.
+  // Never infer their destination from the focused window or a remote dashboard.
+  let id = dashboardWindowId;
+  if (state.workers.length) {
+    id = undefined;
+    for (const worker of [...state.workers].sort((a, b) => a.slot - b.slot)) {
+      if (!worker.tabId) continue;
+      const tab = await chrome.tabs.get(worker.tabId).catch(() => null);
+      if (tab && (tab.url === worker.url || (worker.fresh && sameFreshURL(tab.url, worker.url)))
+        && await availableWindow(tab.windowId)) { id = tab.windowId; break; }
+    }
+  }
+  if (!await availableWindow(id)) {
+    const reason = 'The original worker window could not be determined. Confirm a window before resuming.';
+    await pauseForWindow(state, reason);
+    throw Error(reason);
+  }
+  await pinWorkerWindow(state, id);
+  await save(state);
+}
+async function createWorkerTab(state) {
+  await ensureWorkerWindow(state);
+  try {
+    return await chrome.tabs.create({ url: workerHome(state), active: false, windowId: state.workerWindowId });
+  } catch (error) {
+    // The window can close between validation and tab creation. Never retry
+    // without a windowId or redirect the task to the currently focused window.
+    if (!await availableWindow(state.workerWindowId)) {
+      await pauseForWindow(state, 'The original worker window closed during tab creation. Confirm a new window before resuming.');
+    }
+    throw error;
+  }
+}
 async function configuredHome() {
   const { chatDispatcherProjectUrl } = await chrome.storage.local.get(['chatDispatcherProjectUrl']);
   const value = String(chatDispatcherProjectUrl || '').trim();
@@ -263,6 +344,10 @@ async function sendToWorker(state, worker, task, prompt) {
     if (!worker.fresh || !sameFreshURL(observed.url, worker.url)) throw Error('Worker conversation changed.');
     worker.url = observed.url;
   }
+  if (!await availableWindow(state.workerWindowId)) {
+    await pauseForWindow(state, 'The original worker window closed before submission. Confirm a new window before resuming.');
+    return false;
+  }
   const nonce = crypto.randomUUID();
   // Persist the reservation before any UI mutation. A service-worker restart
   // leaves this slot blocked for review instead of replaying an uncertain send.
@@ -281,6 +366,19 @@ async function sendToWorker(state, worker, task, prompt) {
   }
   // Pause may have been pressed while prepare was in flight. Check persisted
   // state, not only the in-memory copy loaded at the start of this cycle.
+  if (await isPaused(state.id)) {
+    state.paused = true;
+    worker.phase = 'review';
+    worker.error = 'Paused after preparation; the draft was left unsent.';
+    await save(state);
+    return false;
+  }
+  if (!await availableWindow(state.workerWindowId)) {
+    worker.phase = 'review';
+    worker.error = 'The worker window closed after preparation; the draft was left unsent.';
+    await pauseForWindow(state, worker.error);
+    return false;
+  }
   if (await isPaused(state.id)) {
     state.paused = true;
     worker.phase = 'review';
@@ -336,6 +434,12 @@ async function finishRotation(state, worker) {
     return false;
   }
   const replacement = await chrome.tabs.get(rotation.newTabId);
+  if (replacement.windowId !== state.workerWindowId) {
+    worker.phase = 'review';
+    worker.error = 'Replacement chat is outside the pinned worker window. Original chat was not closed.';
+    await pauseForWindow(state, worker.error);
+    return false;
+  }
   if (!replacement.url || replacement.pendingUrl) {
     worker.activity = 'Waiting for the replacement destination to load';
     await save(state);
@@ -377,9 +481,15 @@ async function rotateWorker(state, worker) {
   worker.rotation = { previousTabId: worker.tabId, previousUrl: worker.url };
   await save(state);
   try {
-    const replacement = await chrome.tabs.create({ url: workerHome(state), active: false });
+    const replacement = await createWorkerTab(state);
     worker.rotation.newTabId = replacement.id;
     await save(state);
+    if (replacement.windowId !== state.workerWindowId) {
+      worker.phase = 'review';
+      worker.error = 'Replacement chat opened outside the pinned worker window. Original chat was not closed.';
+      await pauseForWindow(state, worker.error);
+      return false;
+    }
   } catch (error) {
     // If creating the replacement failed, leave the verified old chat intact.
     // Do not automatically repeat a possibly successful, unrecorded creation.
@@ -429,6 +539,8 @@ async function tick(id = 'legacy') {
   // Migrate once before repeated pause checks so they never load the checklist.
   if (dirtyTasks.has(state)) await save(state);
   try {
+    try { await ensureWorkerWindow(state); }
+    catch (error) { if (state.windowIssue) return; throw error; }
     const workers = draining(state) ? [...state.workers].sort((a, b) => b.slot - a.slot) : [...state.workers];
     for (const worker of workers) {
       if (await isPaused(id) || (!draining(state) && sessionComplete(state))) return;
@@ -601,6 +713,14 @@ async function command(message, id = 'legacy') {
     await save(state);
     return { ok: true };
   }
+  if (message.type === 'confirm-window') {
+    if (!state.paused) throw Error('Pause before changing the worker window.');
+    if (!state.windowIssue) throw Error('The worker window is already pinned.');
+    await pinWorkerWindow(state, message.dashboardWindowId);
+    log(state, 'Confirmed the worker window. Existing worker tabs and assignments were retained.');
+    await save(state);
+    return { ok: true };
+  }
   if (message.type === 'tabs') {
     const tabs = (await chrome.tabs.query({ url: ['https://chatgpt.com/c/*', 'https://chatgpt.com/g/g-p-*/c/*'] })).filter(tab => CHAT_URL.test(tab.url || ''));
     return { ok: true, tabs: tabs.map(({ id, windowId, title, url }) => ({ id, windowId, title, url })) };
@@ -633,9 +753,11 @@ async function command(message, id = 'legacy') {
       }
     }
     const workers = [];
+    let adoptedWindowId;
     for (const tabId of message.tabIds) {
       const tab = await chrome.tabs.get(tabId);
       if (!CHAT_URL.test(tab.url || '')) throw Error('Only existing ChatGPT conversation tabs can be bound.');
+      if (adoptedWindowId === undefined) adoptedWindowId = tab.windowId;
       // Inject into already-open tabs without reloading or interrupting them.
       await chrome.scripting.executeScript({ target: { tabId }, files: ['js/composer/chat-dispatcher.js'] });
       const s = await snapshot(tabId);
@@ -648,6 +770,7 @@ async function command(message, id = 'legacy') {
       const task = state.tasks.find(candidate => candidate.id === taskId);
       if (task) { task.status = 'running'; task.chatUrl = tab.url; markTasks(state); }
     }
+    await pinWorkerWindow(state, adoptedWindowId);
     state.workers = workers;
     const firstProject = projectId(workers[0].url);
     state.projectUrl = firstProject && workers.every(worker => matchesConversation(worker.url, workers[0].url)) ? HOME + 'g/' + firstProject + '/project' : '';
@@ -660,6 +783,7 @@ async function command(message, id = 'legacy') {
     if (state.workers.some(worker => worker.phase === 'opening' || !worker.tabId)) throw Error('Pool creation was interrupted. Pause and detach the incomplete pool before starting again.');
     if (!state.tasks.some(task => task.status === 'pending') && !state.workers.length) throw Error('Import checklist tasks first.');
     await githubRead(state.repository);
+    await ensureWorkerWindow(state, message.dashboardWindowId);
     const limit = workerLimit(state);
     if (state.workers.length < limit) {
       if (!state.workers.length) {
@@ -678,8 +802,14 @@ async function command(message, id = 'legacy') {
       await save(state);
       for (const worker of additions) {
         if (message.pauseEpoch !== undefined && message.pauseEpoch !== (pauseEpoch.get(id) || 0)) throw Error('Start was canceled by Pause.');
-        const tab = await chrome.tabs.create({ url: workerHome(state), active: false });
+        const tab = await createWorkerTab(state);
         Object.assign(worker, { tabId: tab.id, url: workerHome(state), phase: 'ready', reminderSent: false });
+        if (tab.windowId !== state.workerWindowId) {
+          worker.phase = 'review';
+          worker.error = 'New worker opened outside the pinned window; inspect it before proceeding.';
+          await pauseForWindow(state, worker.error);
+          throw Error(worker.error);
+        }
         await save(state);
       }
       log(state, `Created ${additions.length} fresh chats. Existing workers are retained.`);
@@ -698,6 +828,9 @@ async function command(message, id = 'legacy') {
     if (!state.paused) throw Error('Pause first.');
     await deactivateObservers(state);
     state.workers = [];
+    state.workerWindowId = null;
+    state.workerWindowEpoch = null;
+    state.windowIssue = null;
     log(state, 'Pool detached. Browser tabs and their running work were left untouched.');
     await save(state);
     return { ok: true };
@@ -828,7 +961,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     }).then(() => respond({ ok: true }), error => respond({ ok: false, error: error.message }));
     return true;
   }
-  if (message.type === 'start') message = { ...message, pauseEpoch: pauseEpoch.get(id) || 0 };
+  if (message.type === 'start' || message.type === 'confirm-window') {
+    // Use the actual extension-page sender, not a supplied window ID or focus.
+    message = { ...message, dashboardWindowId: sender.tab?.windowId, pauseEpoch: pauseEpoch.get(id) || 0 };
+  }
   locked(id, () => command(message, id)).then(result => {
     respond(result);
     if (message.type === 'start') scheduleTick(id);
@@ -838,6 +974,20 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === 'chat-dispatcher') tickAll();
   if (alarm.name === 'chat-dispatcher-cleanup') cleanupDeletedSessions().catch(() => {});
+});
+chrome.windows.onRemoved.addListener(windowId => {
+  sessionIds().then(async ids => {
+    await Promise.allSettled(ids.map(async id => {
+      const metadata = await readMetadata(id);
+      if (metadata.workerWindowId !== windowId) return;
+      await locked(id, async () => {
+        await requireUndeleted(id);
+        const state = await readState(id);
+        if (state.workerWindowId !== windowId || state.windowIssue) return;
+        await pauseForWindow(state, 'The original worker window closed. Confirm a new window before resuming.');
+      });
+    }));
+  }).catch(() => {});
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   sessionIds().then(ids => Promise.all(ids.map(id => locked(id, async () => {
