@@ -74,6 +74,183 @@ async function harness(t, { confirmed = false, merged = true, busy = false, afte
 
 }
 
+test('100 worker wakes during a running tick create exactly one trailing tick', async t => {
+  const h = await harness(t, { busy: true });
+  let release, entered;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const send = h.sandbox.chrome.tabs.sendMessage;
+  let blocked = false;
+  h.sandbox.chrome.tabs.sendMessage = async (id, message) => {
+    if (message.type === 'ghrc-chat-dispatcher:snapshot' && !blocked) {
+      blocked = true;
+      entered();
+      await gate;
+    }
+    return send(id, message);
+  };
+  const first = h.module.scheduleTick('legacy');
+  await started;
+  h.reads.length = 0;
+  for (let i = 0; i < 100; i++) {
+    const id = i % 10 + 1;
+    h.handler()({ type: 'ghrc-chat-dispatcher:wake' }, { id: 'test', tab: { id }, url: h.snapshots[id - 1].url }, response => assert.equal(response.ok, true));
+  }
+  await h.module.drainWakeRouting();
+  assert.equal(h.module.runtimeCounts().pendingTicks, 1);
+  assert.equal(h.reads.filter(keys => keys.includes('chatDispatcherSessionIds')).length, 1, 'one batched routing lookup');
+  release();
+  await first;
+  await h.module.locked('legacy', () => {});
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:snapshot').length, 20);
+  assert.equal(h.module.runtimeCounts().pendingTicks, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.module.runtimeCounts().queues, 0);
+});
+
+test('queued ticks coalesce without moving or discarding explicit commands', async t => {
+  const h = await harness(t, { busy: true });
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const order = [];
+  const head = h.module.locked('legacy', async () => { await gate; order.push('head'); });
+  const before = h.module.locked('legacy', () => { order.push('command-before'); });
+  const send = h.sandbox.chrome.tabs.sendMessage;
+  h.sandbox.chrome.tabs.sendMessage = async (id, message) => {
+    if (id === 1 && message.type === 'ghrc-chat-dispatcher:snapshot') order.push('tick');
+    return send(id, message);
+  };
+  const pending = h.module.scheduleTick('legacy');
+  const after = h.module.locked('legacy', () => { order.push('command-after'); });
+  for (let i = 0; i < 1000; i++) assert.equal(h.module.scheduleTick('legacy'), pending);
+  assert.equal(h.module.runtimeCounts().pendingTicks, 1);
+  release();
+  await Promise.all([head, before, pending, after]);
+  assert.deepEqual(order, ['head', 'command-before', 'tick', 'command-after']);
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:snapshot').length, 10);
+});
+
+test('alarm and worker wakes coalesce while routing is already in flight', async t => {
+  const h = await harness(t, { busy: true });
+  let release, entered;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const get = h.sandbox.chrome.storage.local.get;
+  let blocked = false;
+  h.sandbox.chrome.storage.local.get = async keys => {
+    if (keys.includes('chatDispatcherSessionIds') && !blocked) {
+      blocked = true;
+      entered();
+      await gate;
+    }
+    return get(keys);
+  };
+  let releaseQueue;
+  const head = h.module.locked('legacy', () => new Promise(resolve => { releaseQueue = resolve; }));
+  const first = h.module.tickAll(1);
+  await started;
+  for (let i = 0; i < 100; i++) {
+    assert.equal(h.module.tickAll(i % 10 + 1), first);
+    assert.equal(h.module.tickAll(), first);
+  }
+  release();
+  await first;
+  assert.equal(h.module.runtimeCounts().pendingTicks, 1);
+  assert.equal(h.reads.filter(keys => keys.includes('chatDispatcherSessionIds')).length, 2, 'one active and one trailing routing batch');
+  releaseQueue();
+  await head;
+  await h.module.locked('legacy', () => {});
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:snapshot').length, 10);
+});
+
+test('unrelated tab wakes and paused sessions do not schedule ticks', async t => {
+  const h = await harness(t, { busy: true });
+  await h.module.tickAll(999);
+  assert.equal(h.module.runtimeCounts().pendingTicks, 0);
+  assert.equal(h.module.runtimeCounts().queues, 0);
+  assert.equal(h.calls.length, 0);
+  h.state().paused = true;
+  await h.module.tickAll();
+  assert.equal(h.module.runtimeCounts().queues, 0);
+  assert.equal(h.calls.length, 0);
+});
+
+test('a queued trailing tick rechecks Pause without observing or sending', async t => {
+  const h = await harness(t, { busy: true });
+  let release, entered;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const send = h.sandbox.chrome.tabs.sendMessage;
+  let blocked = false;
+  h.sandbox.chrome.tabs.sendMessage = async (id, message) => {
+    if (message.type === 'ghrc-chat-dispatcher:snapshot' && !blocked) {
+      blocked = true;
+      entered();
+      await gate;
+    }
+    return send(id, message);
+  };
+  const first = h.module.scheduleTick('legacy');
+  await started;
+  const trailing = h.module.scheduleTick('legacy');
+  assert.equal(h.module.runtimeCounts().pendingTicks, 1);
+  const sender = { id: 'test', url: 'chrome-extension://test/chat-dispatcher.html' };
+  const paused = await new Promise(resolve => h.handler()({ type: 'ghrc-chat-dispatcher:pause' }, sender, resolve));
+  assert.equal(paused.ok, true);
+  release();
+  await Promise.all([first, trailing]);
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:snapshot').length, 1);
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 0);
+  assert.equal((await h.module.readState()).paused, true);
+});
+
+test('failed ticks release their slot and the next wake can retry', async t => {
+  const h = await harness(t, { busy: true });
+  const get = h.sandbox.chrome.storage.local.get;
+  let fail = true;
+  h.sandbox.chrome.storage.local.get = async keys => {
+    if (fail && keys.includes('chatDispatcherTasks')) { fail = false; throw Error('storage unavailable'); }
+    return get(keys);
+  };
+  await assert.rejects(h.module.scheduleTick('legacy'), /storage unavailable/);
+  assert.equal(h.module.runtimeCounts().pendingTicks, 0);
+  await h.module.scheduleTick('legacy');
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:snapshot').length, 10);
+});
+
+test('a blocked tick does not block another dispatcher session', async t => {
+  const h = await harness(t, { busy: true });
+  const other = '55555555-5555-4555-8555-555555555555';
+  const state = structuredClone(h.state());
+  state.id = other;
+  state.workers.forEach(worker => { worker.tabId += 10; });
+  h.sessionStorage.chatDispatcherSessionIds = [other];
+  h.sessionStorage['chatDispatcherState:' + other] = state;
+  let release, entered;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const send = h.sandbox.chrome.tabs.sendMessage;
+  let blocked = false;
+  h.sandbox.chrome.tabs.sendMessage = async (id, message) => {
+    if (message.type === 'ghrc-chat-dispatcher:snapshot' && id > 10) {
+      h.calls.push({ id, ...message });
+      return { ...h.snapshots[id - 11], observedAt: Date.now() };
+    }
+    if (message.type === 'ghrc-chat-dispatcher:snapshot' && !blocked) {
+      blocked = true; entered(); await gate;
+    }
+    return send(id, message);
+  };
+  const first = h.module.scheduleTick('legacy');
+  await started;
+  await h.module.tickAll(11);
+  await h.module.locked(other, () => {});
+  assert.equal(h.calls.filter(c => c.id > 10 && c.type === 'ghrc-chat-dispatcher:snapshot').length, 10);
+  assert.equal(h.calls.filter(c => c.id <= 10 && c.type === 'ghrc-chat-dispatcher:snapshot').length, 0);
+  release();
+  await first;
+});
+
 test('settled and rejected queue entries are reclaimed without releasing a newer tail', async t => {
   const h = await harness(t);
   let release;

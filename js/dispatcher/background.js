@@ -701,22 +701,69 @@ async function command(message, id = 'legacy') {
   throw Error('Unsupported command.');
 }
 
-// Independent session queues allow overlapping manifests and background work.
-async function tickAll(tabId = null) {
-  const ids = await sessionIds();
-  await Promise.all(ids.map(id => locked(id, async () => {
-    if (tabId !== null) {
-      const state = await readMetadata(id);
-      if (!state.workers.some(worker => worker.tabId === tabId
-        || worker.rotation?.newTabId === tabId)) return;
-    }
+// A tick reads current state, so duplicate wake requests need no separate
+// queue entry. Reserve the trailing tick at its original position in the
+// session FIFO; explicit commands still use locked() individually.
+const pendingTicks = new Map();
+function scheduleTick(id) {
+  if (pendingTicks.has(id)) return pendingTicks.get(id);
+  const next = locked(id, async () => {
+    pendingTicks.delete(id);
+    // A deletion could have been queued before this tick.
+    await requireUndeleted(id);
     await tick(id);
-  })));
+  });
+  pendingTicks.set(id, next);
+  next.catch(() => {});
+  return next;
+}
+
+// Batch wake routing as well: at most one active lookup and one accumulated
+// batch. Routing never waits for a session's tick, so slow sessions cannot
+// stall independent worker pools. An alarm covers every session in its batch.
+let pendingSweep = null;
+let routingSweep = null;
+function tickAll(tabId = null) {
+  if (!pendingSweep) pendingSweep = { all: false, tabs: new Set() };
+  if (tabId === null) {
+    pendingSweep.all = true;
+    pendingSweep.tabs.clear();
+  } else if (!pendingSweep.all) {
+    pendingSweep.tabs.add(tabId);
+    // Bound the routing batch even when many distinct tabs wake together.
+    if (pendingSweep.tabs.size > 128) {
+      pendingSweep.all = true;
+      pendingSweep.tabs.clear();
+    }
+  }
+  if (!routingSweep) {
+    routingSweep = Promise.resolve().then(async () => {
+      try {
+        while (pendingSweep) {
+          const batch = pendingSweep;
+          pendingSweep = null;
+          try {
+            const ids = await sessionIds();
+            await Promise.allSettled(ids.map(async id => {
+              const state = await readMetadata(id);
+              if (state.paused) return;
+              if (!batch.all && !state.workers.some(worker => batch.tabs.has(worker.tabId)
+                || batch.tabs.has(worker.rotation?.newTabId))) return;
+              scheduleTick(id);
+            }));
+          } catch { /* The next wake or fallback alarm can retry routing. */ }
+        }
+      } finally {
+        routingSweep = null;
+      }
+    });
+  }
+  return routingSweep;
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.type === 'ghrc-chat-dispatcher:wake' && sender.id === chrome.runtime.id && sender.tab && (CHAT_URL.test(sender.url || '') || isFreshURL(sender.url))) {
-    tickAll(sender.tab.id).catch(() => {});
+    tickAll(sender.tab.id);
     respond({ ok: true });
     return;
   }
@@ -746,12 +793,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.type === 'start') message = { ...message, pauseEpoch: pauseEpoch.get(id) || 0 };
   locked(id, () => command(message, id)).then(result => {
     respond(result);
-    if (message.type === 'start') locked(id, () => tick(id)).catch(() => {});
+    if (message.type === 'start') scheduleTick(id);
   }, error => respond({ ok: false, error: error.message }));
   return true;
 });
 chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm.name === 'chat-dispatcher') tickAll().catch(() => {});
+  if (alarm.name === 'chat-dispatcher') tickAll();
   if (alarm.name === 'chat-dispatcher-cleanup') cleanupDeletedSessions().catch(() => {});
 });
 chrome.tabs.onRemoved.addListener(tabId => {
@@ -790,8 +837,9 @@ Promise.resolve(chrome.alarms.get?.('chat-dispatcher-cleanup')).then(alarm => {
 }).catch(() => console.error('Could not schedule dispatcher cleanup.'));
 
 if (globalThis.__GHRC_DISPATCHER_TEST__) Object.assign(globalThis.__GHRC_DISPATCHER_TEST__, {
-  tick, tickAll, command, sendToWorker, sessionIds, readState, listSessions, locked, cleanupDeletedSessions,
-  runtimeCounts: () => ({ queues: serials.size, pauseRequests: pauseRequested.size, pauseEpochs: pauseEpoch.size }),
+  tick, tickAll, scheduleTick, command, sendToWorker, sessionIds, readState, listSessions, locked, cleanupDeletedSessions,
+  drainWakeRouting: () => routingSweep || Promise.resolve(),
+  runtimeCounts: () => ({ queues: serials.size, pendingTicks: pendingTicks.size, pauseRequests: pauseRequested.size, pauseEpochs: pauseEpoch.size }),
 });
 
 })();

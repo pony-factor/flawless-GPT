@@ -46,7 +46,7 @@ An idle chat without confirmation receives at most one follow-up asking it to fi
 
 Checklist records and worker/session metadata are persisted separately. Existing sessions migrate automatically on their next write; imported prompts, task progress, and verified merges remain intact. Routine worker observations do not rewrite the checklist, and unchanged observations do not write storage at all. Task changes and their worker reservations are persisted together before dispatch or advancement. Session exports still include the full task list.
 
-Settled session queues and durable pause bookkeeping are released automatically. Disabled observers release their cached conversation signature when no submission needs it; expired prepared drafts retain their review nonce but release the cached prompt and DOM reference. Hourly maintenance removes only leftover storage records belonging to explicitly deleted sessions, keeping deletion guards and every saved session intact.
+Wake events and fallback alarms share one pending tick per session, in addition to any executing tick. A burst of wakes requests only one trailing check of the latest state, while explicit dashboard commands retain their individual FIFO entries. Wake routing is also batched; unrelated tabs and paused sessions do not schedule work. Settled session queues and durable pause bookkeeping are released automatically. Disabled observers release their cached conversation signature when no submission needs it; expired prepared drafts retain their review nonce but release the cached prompt and DOM reference. Hourly maintenance removes only leftover storage records belonging to explicitly deleted sessions, keeping deletion guards and every saved session intact.
 
 ## Interruption protection
 
