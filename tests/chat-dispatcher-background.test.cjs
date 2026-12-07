@@ -47,7 +47,7 @@ async function harness(t, { confirmed = false, merged = true, busy = false, afte
         if (message.type === 'ghrc-chat-dispatcher:snapshot') return { ...snapshots[id - 1], observedAt: Date.now() };
         if (message.type === 'ghrc-chat-dispatcher:prepare') { if (afterPrepare) await afterPrepare({ setPaused: () => { state.paused = true; } }); return { ok: true }; }
         if (message.type === 'ghrc-chat-dispatcher:commit') { snapshots[id - 1].active = true; return { ok: true }; }
-        if (message.type === 'ghrc-chat-dispatcher:review') return { ok: true };
+        if (message.type === 'ghrc-chat-dispatcher:review' || message.type === 'ghrc-chat-dispatcher:observe') return { ok: true };
       } },
   };
   sandbox.TokenVault = { loadTokens: async () => [{ token: 'fixture-only' }] };
@@ -72,6 +72,33 @@ test('active chats are observation-only', async t => {
   const h = await harness(t, { busy: true }); await h.module.tick();
   assert.equal(h.calls.filter(c => c.type !== 'ghrc-chat-dispatcher:snapshot').length, 0);
   assert.equal(h.state().tasks[1].status, 'pending');
+});
+
+test('running ticks enable observers and Pause disables only its workers', async t => {
+  const h = await harness(t, { busy: true });
+  await h.module.tick();
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:snapshot' && c.observe === true).length, 10);
+  await new Promise(resolve => h.handler()({ type: 'ghrc-chat-dispatcher:pause' }, { id: 'test', url: 'chrome-extension://test/chat-dispatcher.html' }, resolve));
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:observe' && c.enabled === false).length, 10);
+  h.calls.length = 0;
+  await h.module.tick();
+  assert.equal(h.calls.length, 0);
+});
+
+test('the last verified task pauses its session and disables every observer', async t => {
+  const h = await harness(t, { confirmed: true });
+  h.state().tasks.pop();
+  for (const worker of h.state().workers.slice(1)) {
+    worker.phase = 'ready';
+    worker.taskId = null;
+  }
+  await h.module.tick();
+  assert.equal(h.state().tasks[0].status, 'merged');
+  assert.equal(h.state().paused, true);
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:observe' && c.enabled === false).length, 10);
+  h.calls.length = 0;
+  await h.module.tick();
+  assert.equal(h.calls.length, 0);
 });
 
 test('a merge claim without GitHub merged=true cannot advance the task', async t => {

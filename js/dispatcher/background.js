@@ -102,15 +102,27 @@ async function listSessions() {
   return sessions;
 }
 
-async function snapshot(tabId, allowFresh = false) {
+const sessionComplete = state => state.tasks.length > 0
+  && state.tasks.every(task => task.status === 'merged')
+  && state.workers.every(worker => !worker.reservation && !worker.rotation
+    && (!worker.taskId || worker.phase === 'merged'));
+
+async function deactivateObservers(state) {
+  const ids = new Set(state.workers.flatMap(worker => [worker.tabId, worker.rotation?.newTabId, worker.rotation?.previousTabId]).filter(Boolean));
+  await Promise.allSettled([...ids].map(tabId => chrome.tabs.sendMessage(tabId, {
+    type: 'ghrc-chat-dispatcher:observe', enabled: false,
+  })));
+}
+
+async function snapshot(tabId, allowFresh = false, observe = false) {
   const tab = await chrome.tabs.get(tabId);
   if (!CHAT_URL.test(tab.url || '') && !temporaryChat(tab.url) && !(allowFresh && isFreshURL(tab.url))) throw Error('The bound tab left its ChatGPT conversation. Rebind it explicitly.');
   let result;
-  try { result = await chrome.tabs.sendMessage(tabId, { type: 'ghrc-chat-dispatcher:snapshot' }); }
+  try { result = await chrome.tabs.sendMessage(tabId, { type: 'ghrc-chat-dispatcher:snapshot', ...(observe ? { observe: true } : {}) }); }
   catch {
     // Extension reloads invalidate old content listeners without reloading the chat.
     await chrome.scripting.executeScript({ target: { tabId }, files: ['js/composer/chat-dispatcher.js'] });
-    result = await chrome.tabs.sendMessage(tabId, { type: 'ghrc-chat-dispatcher:snapshot' });
+    result = await chrome.tabs.sendMessage(tabId, { type: 'ghrc-chat-dispatcher:snapshot', ...(observe ? { observe: true } : {}) });
   }
   if (result.url !== tab.url) {
     const frame = temporaryChat(tab.url) ? await chrome.webNavigation.getFrame({ tabId, frameId: 0 }) : null;
@@ -282,129 +294,146 @@ async function verify(confirmation) {
 async function tick(id = 'legacy') {
   const state = await readState(id);
   if (state.paused || state.workers.length !== POOL_SIZE) return;
-  for (const worker of state.workers) {
-    if ((await readState(id)).paused) return;
-    if (worker.phase === 'review' && worker.reservation?.kind === 'task') {
-      // Recovery observes exact task merge proof only; it never retries a send.
-      try {
-        const tab = await chrome.tabs.get(worker.tabId);
-        if (CHAT_URL.test(tab.url || '') && (!worker.fresh || matchesConversation(tab.url, worker.url))) {
-          await chrome.scripting.executeScript({ target: { tabId: worker.tabId }, files: ['js/composer/chat-dispatcher.js'] });
-          const proofSnapshot = await snapshot(worker.tabId);
-          for (const proof of parseConfirmations(proofSnapshot.confirmationText || proofSnapshot.reply, state.repository, worker.reservation.taskId)) {
-            if (!verifiedMerge(proof, await verify(proof))) continue;
-            worker.taskId = worker.reservation.taskId; worker.pendingTaskIds = [worker.taskId]; worker.verifiedTaskIds = [];
-            worker.url = proofSnapshot.url; worker.fresh = false; worker.phase = 'running'; worker.error = '';
-            const task = state.tasks.find(task => task.id === worker.taskId);
-            if (task) { task.status = 'running'; task.chatUrl = worker.url; }
-            delete worker.reservation;
-            log(state, `Slot ${worker.slot}: recovered ${worker.taskId} using GitHub-verified merge proof; no prompt replayed.`);
-            await save(state); break;
-          }
-        }
-      } catch { /* Keep the uncertain slot blocked until its proof is available. */ }
-    }
-    if (worker.phase === 'rotating') {
-      try { await finishRotation(state, worker); }
-      catch (error) {
-        worker.error = error.message;
-        log(state, `Slot ${worker.slot}: ${error.message}`);
-        await save(state);
-      }
-      continue;
-    }
-    if (['review', 'dispatching', 'opening'].includes(worker.phase)) continue;
-    try {
-      if (worker.phase === 'identifying') {
-        const tab = await chrome.tabs.get(worker.tabId);
-        if (sameFreshURL(tab.url, worker.url)) continue;
-        if (!CHAT_URL.test(tab.url || '') && !temporaryChat(tab.url)) {
-          if (tab.pendingUrl || temporaryChat(tab.url)) { worker.activity = 'Waiting for new-chat navigation'; await save(state); continue; }
-          throw Error(`New chat left ChatGPT before its task receipt: ${tab.url || 'URL unavailable'}`);
-        }
-        await chrome.scripting.executeScript({ target: { tabId: worker.tabId }, files: ['js/composer/chat-dispatcher.js'] });
-        const receipt = await snapshot(worker.tabId);
-        if (!CHAT_URL.test(receipt.url || '')) { worker.activity = 'Waiting for the permanent conversation URL'; await save(state); continue; }
-        if (!matchesConversation(receipt.url, worker.url)) throw Error('New conversation is outside the expected Project or ordinary chat destination. Review the slot.');
-        if (!(receipt.confirmationText || receipt.reply || '').includes(`DISPATCH_RECEIVED ${worker.dispatchNonce}`)) {
-          worker.activity = 'Waiting for the unique task receipt'; await save(state); continue;
-        }
-        const accepted = await chrome.tabs.sendMessage(worker.tabId, { type: 'ghrc-chat-dispatcher:review', nonce: worker.dispatchNonce, decision: 'sent' });
-        if (!accepted?.ok) throw Error('The task receipt could not release its submission guard.');
-        worker.url = receipt.url; worker.fresh = false; worker.phase = 'running'; worker.error = '';
-        delete worker.reservation;
-        const assigned = state.tasks.find(task => task.id === worker.taskId);
-        if (assigned) assigned.chatUrl = worker.url;
-        log(state, `Slot ${worker.slot}: confirmed the unique receipt for ${worker.taskId}.`);
-      }
-      if (worker.fresh) {
-        await chrome.scripting.executeScript({ target: { tabId: worker.tabId }, files: ['js/composer/chat-dispatcher.js'] });
-      }
-      const observed = await snapshot(worker.tabId, worker.fresh === true);
-      if (observed.url !== worker.url) {
-        if (!worker.fresh || !sameFreshURL(observed.url, worker.url)) throw Error('Worker URL changed; automatic reassignment is disabled.');
-        worker.url = observed.url;
-      }
-      worker.lastSeen = Date.now();
-      worker.error = '';
-      if (!validSnapshot(observed, Date.now(), worker.fresh === true)) {
-        worker.activity = observed.active ? 'Working' : 'Waiting for stable completion';
-        await save(state);
-        continue;
-      }
-      worker.activity = draftBlocksDispatch(state, observed) ? 'Draft or composer context present — left untouched' : 'Idle';
-      if (worker.taskId && worker.phase !== 'merged') {
-        worker.pendingTaskIds ||= [worker.taskId];
-        worker.verifiedTaskIds ||= [];
-        for (const taskId of worker.pendingTaskIds.filter(id => !worker.verifiedTaskIds.includes(id))) {
-          const confirmations = parseConfirmations(observed.confirmationText || observed.reply, state.repository, taskId);
-          for (const confirmation of confirmations) {
-            const actual = await verify(confirmation);
-            if (verifiedMerge(confirmation, actual)) {
-              worker.verifiedTaskIds.push(taskId);
-              worker.merge = actual;
-              const finished = state.tasks.find(task => task.id === taskId);
-              if (finished) { finished.status = 'merged'; finished.merge = actual; finished.chatUrl = worker.url; }
-              log(state, `Slot ${worker.slot}: GitHub verified ${taskId} merged as PR #${actual.number}.`);
-              break;
+  try {
+    for (const worker of state.workers) {
+      if ((await readState(id)).paused || sessionComplete(state)) return;
+      if (worker.phase === 'review' && worker.reservation?.kind === 'task') {
+        // Recovery observes exact task merge proof only; it never retries a send.
+        try {
+          const tab = await chrome.tabs.get(worker.tabId);
+          if (CHAT_URL.test(tab.url || '') && (!worker.fresh || matchesConversation(tab.url, worker.url))) {
+            await chrome.scripting.executeScript({ target: { tabId: worker.tabId }, files: ['js/composer/chat-dispatcher.js'] });
+            const proofSnapshot = await snapshot(worker.tabId, false, true);
+            for (const proof of parseConfirmations(proofSnapshot.confirmationText || proofSnapshot.reply, state.repository, worker.reservation.taskId)) {
+              if (!verifiedMerge(proof, await verify(proof))) continue;
+              worker.taskId = worker.reservation.taskId; worker.pendingTaskIds = [worker.taskId]; worker.verifiedTaskIds = [];
+              worker.url = proofSnapshot.url; worker.fresh = false; worker.phase = 'running'; worker.error = '';
+              const task = state.tasks.find(task => task.id === worker.taskId);
+              if (task) { task.status = 'running'; task.chatUrl = worker.url; }
+              delete worker.reservation;
+              log(state, `Slot ${worker.slot}: recovered ${worker.taskId} using GitHub-verified merge proof; no prompt replayed.`);
+              await save(state); break;
             }
           }
+        } catch { /* Keep the uncertain slot blocked until its proof is available. */ }
+      }
+      if (worker.phase === 'rotating') {
+        try { await finishRotation(state, worker); }
+        catch (error) {
+          worker.error = error.message;
+          log(state, `Slot ${worker.slot}: ${error.message}`);
+          await save(state);
         }
-        const merged = worker.pendingTaskIds.every(id => worker.verifiedTaskIds.includes(id));
-        if (merged) worker.phase = 'merged';
-        if (!merged) {
-          worker.phase = 'awaiting-merge';
-          if (!draftBlocksDispatch(state, observed) && !worker.reminderSent) {
-            await sendToWorker(state, worker, null, mergeReminder(worker, state.repository));
-          } else if (worker.reminderSent && !draftBlocksDispatch(state, observed)) {
-            worker.activity = 'Awaiting a matching GitHub-verified merge confirmation';
+        continue;
+      }
+      if (['review', 'dispatching', 'opening'].includes(worker.phase)) continue;
+      try {
+        if (worker.phase === 'identifying') {
+          const tab = await chrome.tabs.get(worker.tabId);
+          if (sameFreshURL(tab.url, worker.url)) continue;
+          if (!CHAT_URL.test(tab.url || '') && !temporaryChat(tab.url)) {
+            if (tab.pendingUrl || temporaryChat(tab.url)) { worker.activity = 'Waiting for new-chat navigation'; await save(state); continue; }
+            throw Error(`New chat left ChatGPT before its task receipt: ${tab.url || 'URL unavailable'}`);
           }
+          await chrome.scripting.executeScript({ target: { tabId: worker.tabId }, files: ['js/composer/chat-dispatcher.js'] });
+          const receipt = await snapshot(worker.tabId, false, true);
+          if (!CHAT_URL.test(receipt.url || '')) { worker.activity = 'Waiting for the permanent conversation URL'; await save(state); continue; }
+          if (!matchesConversation(receipt.url, worker.url)) throw Error('New conversation is outside the expected Project or ordinary chat destination. Review the slot.');
+          if (!(receipt.confirmationText || receipt.reply || '').includes(`DISPATCH_RECEIVED ${worker.dispatchNonce}`)) {
+            worker.activity = 'Waiting for the unique task receipt'; await save(state); continue;
+          }
+          const accepted = await chrome.tabs.sendMessage(worker.tabId, { type: 'ghrc-chat-dispatcher:review', nonce: worker.dispatchNonce, decision: 'sent' });
+          if (!accepted?.ok) throw Error('The task receipt could not release its submission guard.');
+          worker.url = receipt.url; worker.fresh = false; worker.phase = 'running'; worker.error = '';
+          delete worker.reservation;
+          const assigned = state.tasks.find(task => task.id === worker.taskId);
+          if (assigned) assigned.chatUrl = worker.url;
+          log(state, `Slot ${worker.slot}: confirmed the unique receipt for ${worker.taskId}.`);
+        }
+        if (worker.fresh) {
+          await chrome.scripting.executeScript({ target: { tabId: worker.tabId }, files: ['js/composer/chat-dispatcher.js'] });
+        }
+        const observed = await snapshot(worker.tabId, worker.fresh === true, true);
+        if (observed.url !== worker.url) {
+          if (!worker.fresh || !sameFreshURL(observed.url, worker.url)) throw Error('Worker URL changed; automatic reassignment is disabled.');
+          worker.url = observed.url;
+        }
+        worker.lastSeen = Date.now();
+        worker.error = '';
+        if (!validSnapshot(observed, Date.now(), worker.fresh === true)) {
+          worker.activity = observed.active ? 'Working' : 'Waiting for stable completion';
           await save(state);
           continue;
         }
-      }
-      if (canAssign(worker) && !draftBlocksDispatch(state, observed)) {
-        if (shouldRotate(state.tasks, worker)) {
-          // Replacing a draft for a send never authorizes deleting its tab.
-          if (observed.draftPresent) {
-            worker.activity = 'Draft present — waiting to rotate without closing it';
+        worker.activity = draftBlocksDispatch(state, observed) ? 'Draft or composer context present — left untouched' : 'Idle';
+        if (worker.taskId && worker.phase !== 'merged') {
+          worker.pendingTaskIds ||= [worker.taskId];
+          worker.verifiedTaskIds ||= [];
+          for (const taskId of worker.pendingTaskIds.filter(id => !worker.verifiedTaskIds.includes(id))) {
+            const confirmations = parseConfirmations(observed.confirmationText || observed.reply, state.repository, taskId);
+            for (const confirmation of confirmations) {
+              const actual = await verify(confirmation);
+              if (verifiedMerge(confirmation, actual)) {
+                worker.verifiedTaskIds.push(taskId);
+                worker.merge = actual;
+                const finished = state.tasks.find(task => task.id === taskId);
+                if (finished) { finished.status = 'merged'; finished.merge = actual; finished.chatUrl = worker.url; }
+                log(state, `Slot ${worker.slot}: GitHub verified ${taskId} merged as PR #${actual.number}.`);
+                break;
+              }
+            }
+          }
+          const merged = worker.pendingTaskIds.every(id => worker.verifiedTaskIds.includes(id));
+          if (merged) worker.phase = 'merged';
+          if (sessionComplete(state)) {
+            await save(state);
+            return;
+          }
+          if (!merged) {
+            worker.phase = 'awaiting-merge';
+            if (!draftBlocksDispatch(state, observed) && !worker.reminderSent) {
+              await sendToWorker(state, worker, null, mergeReminder(worker, state.repository));
+            } else if (worker.reminderSent && !draftBlocksDispatch(state, observed)) {
+              worker.activity = 'Awaiting a matching GitHub-verified merge confirmation';
+            }
             await save(state);
             continue;
           }
-          await rotateWorker(state, worker);
-          continue;
         }
-        const next = state.tasks.find(task => task.status === 'pending');
-        if (next) await sendToWorker(state, worker, next, scopedPrompt(next, state.repository, { preferCodexPony: Boolean(state.preferCodexPony) }));
-        else worker.activity = 'All imported tasks assigned';
+        if (canAssign(worker) && !draftBlocksDispatch(state, observed)) {
+          if (shouldRotate(state.tasks, worker)) {
+            // Replacing a draft for a send never authorizes deleting its tab.
+            if (observed.draftPresent) {
+              worker.activity = 'Draft present — waiting to rotate without closing it';
+              await save(state);
+              continue;
+            }
+            await rotateWorker(state, worker);
+            continue;
+          }
+          const next = state.tasks.find(task => task.status === 'pending');
+          if (next) await sendToWorker(state, worker, next, scopedPrompt(next, state.repository, { preferCodexPony: Boolean(state.preferCodexPony) }));
+          else worker.activity = 'All imported tasks assigned';
+        }
+        await save(state);
+      } catch (error) {
+        worker.error = error.message;
+        // A failed/uncertain send must never become a fresh dispatch after restart.
+        if (worker.phase === 'dispatching') worker.phase = 'review';
+        log(state, `Slot ${worker.slot}: ${error.message}`);
+        await save(state);
       }
+    }
+  } finally {
+    // Pause bypasses the session queue. Repeat cleanup after any in-flight tick
+    // so a snapshot that raced with Pause cannot leave an observer enabled.
+    if (sessionComplete(state) && !state.paused && !pauseRequested.has(id)) {
+      state.paused = true;
+      log(state, 'All tasks verified. Dispatcher observation stopped.');
       await save(state);
-    } catch (error) {
-      worker.error = error.message;
-      // A failed/uncertain send must never become a fresh dispatch after restart.
-      if (worker.phase === 'dispatching') worker.phase = 'review';
-      log(state, `Slot ${worker.slot}: ${error.message}`);
-      await save(state);
+    }
+    if (state.paused || pauseRequested.has(id) || (await readState(id)).paused) {
+      await deactivateObservers(state);
     }
   }
 }
@@ -590,6 +619,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     withRegistry(async () => {
       await requireUndeleted(id);
       await chrome.storage.local.set({ [pausedKey(id)]: true });
+      await deactivateObservers(await readState(id));
     }).then(() => respond({ ok: true }), error => respond({ ok: false, error: error.message }));
     return true;
   }
@@ -628,6 +658,7 @@ const pauseOnStartup = () => withRegistry(async () => {
     pauseEpoch.set(id, (pauseEpoch.get(id) || 0) + 1);
   }
   await chrome.storage.local.set(Object.fromEntries(ids.map(id => [pausedKey(id), true])));
+  await Promise.all(ids.map(async id => deactivateObservers(await readState(id))));
 });
 chrome.runtime.onStartup.addListener(pauseOnStartup);
 chrome.runtime.onInstalled.addListener(pauseOnStartup);

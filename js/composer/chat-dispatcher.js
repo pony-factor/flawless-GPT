@@ -20,6 +20,7 @@
   let submissionPending = false;
   let pendingNonce = null;
   let wakeTimer;
+  let observer = null;
   let lastWakeAt = -Infinity;
   const visible = node => Boolean(node?.isConnected && node.getClientRects().length
     && getComputedStyle(node).visibility !== 'hidden');
@@ -256,6 +257,12 @@
   const onMessage = (message, sender, respond) => {
     if (!adapter.isAlive() || (context && !context.active())) return;
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'ghrc-chat-dispatcher:observe') {
+      setObserving(message.enabled === true);
+      respond({ ok: true });
+      return;
+    }
+    if (message?.type === 'ghrc-chat-dispatcher:snapshot' && message.observe === true) setObserving(true);
     const operation = message?.type === 'ghrc-chat-dispatcher:snapshot' ? Promise.resolve(snapshot())
       : message?.type === 'ghrc-chat-dispatcher:prepare' ? prepare(message)
       : message?.type === 'ghrc-chat-dispatcher:commit' ? commit(message)
@@ -268,8 +275,7 @@
   function stopDispatcher() {
     if (stopped) return;
     stopped = true;
-    observer.disconnect();
-    clearTimeout(wakeTimer);
+    setObserving(false);
     // Chrome may already have removed the listener when the context died.
     if (!runtimeAlive()) return;
     try { chrome.runtime.onMessage.removeListener(onMessage); }
@@ -280,25 +286,35 @@
       stopDispatcher();
       return false;
     }
-    return true;
+    return observer !== null;
   }
   function handleWakeError(error) {
     if (invalidated(error) || !runtimeAlive()) stopDispatcher();
   }
-  const observer = new MutationObserver(() => {
-    if (!canWake()) return;
-    clearTimeout(wakeTimer);
-    // Preserve the quiet period, but never send routine wakes less than five seconds apart.
-    const delay = Math.max(WAKE_DEBOUNCE_MS, WAKE_INTERVAL_MS - (Date.now() - lastWakeAt));
-    wakeTimer = setTimeout(() => {
+  function setObserving(enabled) {
+    if (!enabled) {
+      observer?.disconnect();
+      observer = null;
+      clearTimeout(wakeTimer);
+      wakeTimer = undefined;
+      return;
+    }
+    if (observer || stopped || !runtimeAlive() || (context && !context.active())) return;
+    observer = new MutationObserver(() => {
       if (!canWake()) return;
-      snapshot();
-      lastWakeAt = Date.now();
-      try { chrome.runtime.sendMessage({ type: 'ghrc-chat-dispatcher:wake' }).catch(handleWakeError); }
-      catch (error) { handleWakeError(error); }
-    }, delay);
-  });
-  observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'data-state', 'data-message-status', 'aria-busy', HOMEPAGE_BOOT_ATTR] });
+      clearTimeout(wakeTimer);
+      // Preserve the quiet period, but never send routine wakes less than five seconds apart.
+      const delay = Math.max(WAKE_DEBOUNCE_MS, WAKE_INTERVAL_MS - (Date.now() - lastWakeAt));
+      wakeTimer = setTimeout(() => {
+        if (!canWake()) return;
+        snapshot();
+        lastWakeAt = Date.now();
+        try { chrome.runtime.sendMessage({ type: 'ghrc-chat-dispatcher:wake' }).catch(handleWakeError); }
+        catch (error) { handleWakeError(error); }
+      }, delay);
+    });
+    observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'data-state', 'data-message-status', 'aria-busy', HOMEPAGE_BOOT_ATTR] });
+  }
   context?.onStop(stopDispatcher);
   snapshot();
 })();

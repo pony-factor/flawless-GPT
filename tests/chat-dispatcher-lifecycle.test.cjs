@@ -6,9 +6,11 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../js/composer/chat-dispatcher.js"), "utf8");
 
-function fixture() {
+function fixture({ activate = true } = {}) {
   let alive = true;
   let observer;
+  let listener;
+  let observing = false;
   let stop;
   let disconnected = 0;
   let sends = 0;
@@ -30,20 +32,26 @@ function fixture() {
     chrome: { runtime: {
       id: "extension",
       getManifest() { if (!alive) throw new Error("Extension context invalidated."); return {}; },
-      onMessage: { addListener() {}, removeListener() { removed++; } },
+      onMessage: { addListener(callback) { listener = callback; }, removeListener() { removed++; } },
       sendMessage(message) { sends++; wakeTimes.push(now); assert.equal(message.type, "ghrc-chat-dispatcher:wake"); return send(); },
     } },
     MutationObserver: class {
       constructor(callback) { observer = callback; }
-      observe() {}
-      disconnect() { disconnected++; }
+      observe() { observing = true; }
+      disconnect() { observing = false; disconnected++; }
     },
     setTimeout(callback, delay) { timers.set(++nextTimer, { callback, at: now + delay }); return nextTimer; },
     clearTimeout(id) { timers.delete(id); },
   };
   vm.runInNewContext(source, sandbox);
+  function observe(enabled) {
+    listener({ type: "ghrc-chat-dispatcher:observe", enabled }, { id: "extension" }, result => assert.equal(result.ok, true));
+  }
+  if (activate) observe(true);
   return {
-    mutate: () => observer(),
+    observe,
+    get observing() { return observing; },
+    mutate: () => { if (observing) observer(); },
     fire() {
       const pending = [...timers.values()]; timers.clear();
       for (const { callback, at } of pending) { now = Math.max(now, at); callback(); }
@@ -67,6 +75,29 @@ function fixture() {
     get alive() { return sandbox.__ghrcChatDispatcherAdapter.isAlive(); },
   };
 }
+
+test("ordinary tabs are dormant, and disabling a worker cancels its wake until resumed", () => {
+  const f = fixture({ activate: false });
+  f.mutate();
+  assert.equal(f.observing, false);
+  assert.equal(f.pending, 0);
+  f.observe(true);
+  f.mutate();
+  assert.equal(f.pending, 1);
+  f.observe(false);
+  f.observe(false);
+  f.fire();
+  f.mutate();
+  assert.equal(f.observing, false);
+  assert.equal(f.pending, 0);
+  assert.equal(f.sends, 0);
+  assert.equal(f.disconnected, 1);
+  assert.equal(f.alive, true);
+  f.observe(true);
+  f.mutate();
+  f.fire();
+  assert.equal(f.sends, 1);
+});
 
 test("a live dispatcher debounces mutations and sends its wake", () => {
   const f = fixture();
