@@ -59,3 +59,12 @@ html:not([data-ghrc-disable-response-wrap]) [data-message-author-role="assistant
   overflow-wrap: anywhere !important;
   word-break: normal !important;
 }
+
+/* Hide only the native composer tools launcher; keep file inputs and other actions. */
+html[data-ghrc-hide-composer-plus] :is(form, [data-type="unified-composer"]) :is(
+  button#composer-plus-btn,
+  button[data-testid="composer-plus-btn"],
+  button[aria-label="Add files and more" i]
+) {
+  display: none !important;
+}

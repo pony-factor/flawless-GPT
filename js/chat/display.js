@@ -99,15 +99,17 @@
     document.documentElement?.toggleAttribute("data-ghrc-hide-chat-timestamps", settings.hideChatTimestamps);
     document.documentElement?.toggleAttribute("data-ghrc-disable-response-wrap", !settings.wrapChatResponses);
     document.documentElement?.toggleAttribute("data-ghrc-hide-refresh-view", !settings.showRefreshView);
+    document.documentElement?.toggleAttribute("data-ghrc-hide-composer-plus", settings.hideComposerPlusButton);
     scheduleScan();
   }
 
-  let settings = { hideHomeSuggestions: true, hideModelControls: true, hideConversationFeedbackPrompt: true, hideChatTimestamps: false, wrapChatResponses: true, showRefreshView: true };
+  let settings = { hideHomeSuggestions: true, hideModelControls: true, hideConversationFeedbackPrompt: true, hideChatTimestamps: false, wrapChatResponses: true, showRefreshView: true, hideComposerPlusButton: false };
   document.documentElement?.setAttribute("data-ghrc-hide-conversation-feedback-prompt", "");
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     for (const key of Object.keys(settings)) {
-      if (changes[key]) settings[key] = changes[key].newValue !== false;
+      if (changes[key]) settings[key] = key === "hideComposerPlusButton"
+        ? changes[key].newValue === true : changes[key].newValue !== false;
     }
     apply(settings);
   });
@@ -127,6 +129,7 @@
       hideChatTimestamps: Boolean(stored.hideChatTimestamps),
       wrapChatResponses: stored.wrapChatResponses !== false,
       showRefreshView: stored.showRefreshView !== false,
+      hideComposerPlusButton: stored.hideComposerPlusButton === true,
     };
     apply(settings);
   });
