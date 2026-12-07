@@ -65,6 +65,7 @@ function fixture({ activate = true } = {}) {
       now = target;
     },
     wakeTimes,
+    snapshot: () => sandbox.__ghrcChatDispatcherAdapter.snapshot(),
     invalidate() { alive = false; },
     setSend(callback) { send = callback; },
     stop: () => stop(),
@@ -97,6 +98,16 @@ test("ordinary tabs are dormant, and disabling a worker cancels its wake until r
   f.mutate();
   f.fire();
   assert.equal(f.sends, 1);
+});
+
+test("a dormant worker must settle again after releasing its cached signature", () => {
+  const f = fixture();
+  f.advance(5000);
+  assert.equal(f.snapshot().stableSince, 100000);
+  f.observe(false);
+  f.advance(5000);
+  f.observe(true);
+  assert.equal(f.snapshot().stableSince, 110000);
 });
 
 test("a live dispatcher debounces mutations and sends its wake", () => {

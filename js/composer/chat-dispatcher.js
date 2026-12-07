@@ -17,6 +17,7 @@
   let signature = '';
   let stableSince = Date.now();
   let reservation = null;
+  let reservationTimer;
   let submissionPending = false;
   let pendingNonce = null;
   let wakeTimer;
@@ -71,7 +72,33 @@
     }
   }
 
+  function compactExpiredReservation() {
+    if (reservation?.input && Date.now() > reservation.expires) {
+      reservation = { nonce: reservation.nonce, expires: reservation.expires };
+      clearTimeout(reservationTimer);
+      reservationTimer = undefined;
+      if (!observer && !submissionPending) {
+        signature = '';
+        stableSince = Date.now();
+      }
+    }
+  }
+  function clearReservation() {
+    clearTimeout(reservationTimer);
+    reservationTimer = undefined;
+    reservation = null;
+  }
+  function scheduleReservationCleanup() {
+    clearTimeout(reservationTimer);
+    if (!reservation?.input) return;
+    reservationTimer = setTimeout(() => {
+      reservationTimer = undefined;
+      compactExpiredReservation();
+      if (reservation?.input) scheduleReservationCleanup();
+    }, Math.max(1, reservation.expires - Date.now() + 1));
+  }
   function snapshot() {
+    compactExpiredReservation();
     const input = composer();
     const shared = globalThis.__ghrcMessageQueue?.getDispatcherLifecycle?.();
     const transcript = root();
@@ -175,6 +202,7 @@
       }
       if (nativeSend(input)) {
         reservation = { nonce: message.nonce, input, prompt: message.prompt, signature: before.signature, url: before.url, fresh: before.fresh, expires: Date.now() + 15000 };
+        scheduleReservationCleanup();
         return { ok: true, nonce: message.nonce };
       }
     } while (performance.now() < deadline);
@@ -200,7 +228,7 @@
       || send !== nativeSend(held.input) || send.disabled || /stop|interrupt|steer/i.test(`${send.getAttribute('aria-label')} ${send.getAttribute('data-testid')}`)) {
       return { ok: false, reason: 'Send changed into an unsafe action; nothing sent.' };
     }
-    reservation = null;
+    clearReservation();
     submissionPending = true;
     pendingNonce = held.nonce;
     const previousUser = role('user');
@@ -234,14 +262,16 @@
       if (reservation && reservation.nonce !== message.nonce) return { ok: false, reason: 'A different draft is reserved.' };
       submissionPending = false;
       pendingNonce = null;
-      reservation = null;
+      clearReservation();
+      if (!observer) { signature = ''; stableSince = Date.now(); }
       return { ok: true };
     }
     if (message.decision === 'sent') {
       if (!role('user')?.textContent.includes(`Dispatch reference: ${message.nonce}`) && !snapshot().confirmationText.includes(`DISPATCH_RECEIVED ${message.nonce}`)) return { ok: false, reason: 'Waiting for the task receipt or a verified merge confirmation.' };
       submissionPending = false;
       pendingNonce = null;
-      reservation = null;
+      clearReservation();
+      if (!observer) { signature = ''; stableSince = Date.now(); }
       return { ok: true, url: location.href };
     }
     return { ok: false, reason: 'Unknown review decision.' };
@@ -276,6 +306,10 @@
     if (stopped) return;
     stopped = true;
     setObserving(false);
+    clearTimeout(reservationTimer);
+    reservationTimer = undefined;
+    if (reservation?.input) reservation = { nonce: reservation.nonce, expires: reservation.expires };
+    signature = '';
     // Chrome may already have removed the listener when the context died.
     if (!runtimeAlive()) return;
     try { chrome.runtime.onMessage.removeListener(onMessage); }
@@ -297,6 +331,11 @@
       observer = null;
       clearTimeout(wakeTimer);
       wakeTimer = undefined;
+      compactExpiredReservation();
+      if (!reservation?.input && !submissionPending) {
+        signature = '';
+        stableSince = Date.now();
+      }
       return;
     }
     if (observer || stopped || !runtimeAlive() || (context && !context.active())) return;
@@ -306,6 +345,7 @@
       // Preserve the quiet period, but never send routine wakes less than five seconds apart.
       const delay = Math.max(WAKE_DEBOUNCE_MS, WAKE_INTERVAL_MS - (Date.now() - lastWakeAt));
       wakeTimer = setTimeout(() => {
+        wakeTimer = undefined;
         if (!canWake()) return;
         snapshot();
         lastWakeAt = Date.now();

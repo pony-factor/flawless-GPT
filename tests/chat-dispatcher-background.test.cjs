@@ -74,6 +74,76 @@ async function harness(t, { confirmed = false, merged = true, busy = false, afte
 
 }
 
+test('settled and rejected queue entries are reclaimed without releasing a newer tail', async t => {
+  const h = await harness(t);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const order = [];
+  const first = h.module.locked('legacy', async () => { await gate; order.push('first'); });
+  const second = h.module.locked('legacy', async () => { order.push('second'); throw Error('expected'); });
+  const third = h.module.locked('legacy', async () => { order.push('third'); });
+  assert.equal(h.module.runtimeCounts().queues, 1);
+  release();
+  await Promise.allSettled([first, second, third]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(order, ['first', 'second', 'third']);
+  assert.equal(h.module.runtimeCounts().queues, 0);
+});
+
+test('a durable Pause keeps its epoch until a queued Start has been canceled', async t => {
+  const h = await harness(t);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const held = h.module.locked('legacy', () => gate);
+  const sender = { id: 'test', url: 'chrome-extension://test/chat-dispatcher.html' };
+  const start = new Promise(resolve => h.handler()({ type: 'ghrc-chat-dispatcher:start' }, sender, resolve));
+  const pause = new Promise(resolve => h.handler()({ type: 'ghrc-chat-dispatcher:pause' }, sender, resolve));
+  assert.equal((await pause).ok, true);
+  assert.equal(h.module.runtimeCounts().pauseEpochs, 1);
+  release();
+  await held;
+  assert.match((await start).error, /Start was canceled by Pause/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.module.runtimeCounts().queues, 0);
+  assert.equal(h.module.runtimeCounts().pauseRequests, 0);
+  assert.equal(h.module.runtimeCounts().pauseEpochs, 0);
+  assert.equal((await h.module.readState()).paused, true);
+});
+
+test('cleanup repairs tombstoned records without removing saved sessions or deletion guards', async t => {
+  const h = await harness(t);
+  const deleted = '33333333-3333-4333-8333-333333333333';
+  const kept = '44444444-4444-4444-8444-444444444444';
+  await h.module.command({ type: 'import', repository: 'example/project', manifest: [{ id: 'keep', prompt: 'Keep me' }] }, kept);
+  h.sessionStorage.chatDispatcherDeletedSessionIds = [deleted];
+  h.sessionStorage.chatDispatcherSessionIds.push(deleted);
+  h.sessionStorage['chatDispatcherState:' + deleted] = { paused: true, workers: [] };
+  h.sessionStorage['chatDispatcherTasks:' + deleted] = [{ id: 'orphan' }];
+  h.sessionStorage['chatDispatcherPaused:' + deleted] = true;
+  await h.module.cleanupDeletedSessions();
+  assert.equal(h.sessionStorage['chatDispatcherState:' + deleted], undefined);
+  assert.equal(h.sessionStorage['chatDispatcherTasks:' + deleted], undefined);
+  assert.equal(h.sessionStorage['chatDispatcherPaused:' + deleted], undefined);
+  assert.deepEqual(h.sessionStorage.chatDispatcherDeletedSessionIds, [deleted]);
+  assert.equal((await h.module.readState(kept)).tasks[0].id, 'keep');
+  await assert.rejects(h.module.command({ type: 'state' }, deleted), /deleted/);
+});
+
+test('worker cleanup removes only obsolete fields, preserving uncertain and identifying guards', async t => {
+  const h = await harness(t, { busy: true });
+  Object.assign(h.state().workers[0], { lastSeen: 123, dispatchNonce: 'old-receipt' });
+  Object.assign(h.state().workers[1], { phase: 'identifying', dispatchNonce: 'needed-receipt', reservation: { nonce: 'needed-receipt' } });
+  h.state().workers[1].fresh = true;
+  h.state().workers[1].url = 'https://chatgpt.com/';
+  h.snapshots[1].url = 'https://chatgpt.com/';
+  Object.assign(h.state().workers[2], { phase: 'review', reservation: { nonce: 'uncertain' } });
+  await h.module.tick();
+  assert.equal(h.state().workers[0].lastSeen, undefined);
+  assert.equal(h.state().workers[0].dispatchNonce, undefined);
+  assert.equal(h.state().workers[1].dispatchNonce, 'needed-receipt');
+  assert.equal(h.state().workers[2].reservation.nonce, 'uncertain');
+});
+
 test('new dispatcher sessions have no preselected repository', async t => {
   const h = await harness(t);
   const { state } = await h.module.command({ type: 'state' }, '33333333-3333-4333-8333-333333333333');
@@ -670,7 +740,9 @@ test('deleting a paused session removes its data without touching other sessions
   assert.equal(h.sessionStorage['chatDispatcherTasks:' + SESSION_B], undefined);
   assert.equal(h.sessionStorage['chatDispatcherPaused:' + SESSION_B], undefined);
   assert.deepEqual(Array.from(await h.module.sessionIds()), ['legacy', SESSION_A]);
-  assert.equal(h.calls.length, 0, 'no worker messages are sent');
+  assert.deepEqual(h.calls.map(({ id, type, enabled }) => ({ id, type, enabled })), [
+    { id: 77, type: 'ghrc-chat-dispatcher:observe', enabled: false },
+  ], 'only the deleted session observer is disconnected');
   await assert.rejects(h.module.command({ type: 'state' }, SESSION_B), /deleted/);
   assert.equal((await send(SESSION_B)).ok, false);
   await h.module.command({ type: 'state' }, SESSION_A);

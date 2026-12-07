@@ -46,6 +46,8 @@ An idle chat without confirmation receives at most one follow-up asking it to fi
 
 Checklist records and worker/session metadata are persisted separately. Existing sessions migrate automatically on their next write; imported prompts, task progress, and verified merges remain intact. Routine worker observations do not rewrite the checklist, and unchanged observations do not write storage at all. Task changes and their worker reservations are persisted together before dispatch or advancement. Session exports still include the full task list.
 
+Settled session queues and durable pause bookkeeping are released automatically. Disabled observers release their cached conversation signature when no submission needs it; expired prepared drafts retain their review nonce but release the cached prompt and DOM reference. Hourly maintenance removes only leftover storage records belonging to explicitly deleted sessions, keeping deletion guards and every saved session intact.
+
 ## Interruption protection
 
 The content adapter reuses Flawless's composer selection, native Send lookup, and read-only lifecycle snapshot when available. It also retains its independent DOM checks for already-open tabs. It never invokes the queue, clipboard sender, Stop, Interrupt, or Steer actions.

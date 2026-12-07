@@ -22,12 +22,45 @@ const blank = id => ({ id, version: 2, paused: true, repository: '', replaceExis
 const serials = new Map();
 const pauseRequested = new Set();
 const pauseEpoch = new Map();
+const persistedPauseEpoch = new Map();
+let nextPauseEpoch = 0;
 const dirtyTasks = new WeakSet();
 const savedMetadata = new WeakMap();
 let registrySerial = Promise.resolve();
+
+function forgetPause(id) {
+  pauseRequested.delete(id);
+  pauseEpoch.delete(id);
+  persistedPauseEpoch.delete(id);
+}
+function releaseIdleSession(id) {
+  if (serials.has(id)) return;
+  // Never forget an undurable Pause or reset an epoch while an older Start
+  // is still queued. Once the durable pause gate is set, storage is sufficient.
+  if (!pauseRequested.has(id) || persistedPauseEpoch.get(id) === pauseEpoch.get(id)) forgetPause(id);
+}
+function requestPause(id) {
+  const epoch = ++nextPauseEpoch;
+  pauseRequested.add(id);
+  pauseEpoch.set(id, epoch);
+  persistedPauseEpoch.delete(id);
+  return epoch;
+}
+function acknowledgePause(id, epoch) {
+  if (pauseEpoch.get(id) !== epoch) return;
+  persistedPauseEpoch.set(id, epoch);
+  releaseIdleSession(id);
+}
 const locked = (id, action) => {
   const next = (serials.get(id) || Promise.resolve()).then(action);
-  serials.set(id, next.catch(() => {}));
+  const tail = next.catch(() => {});
+  serials.set(id, tail);
+  tail.then(() => {
+    // A predecessor must not remove a newer queue tail.
+    if (serials.get(id) !== tail) return;
+    serials.delete(id);
+    releaseIdleSession(id);
+  });
   return next;
 };
 async function sessionIds() {
@@ -39,7 +72,11 @@ async function sessionIds() {
 }
 function withRegistry(action) {
   const next = registrySerial.then(action);
-  registrySerial = next.catch(() => {});
+  const tail = next.catch(() => {});
+  registrySerial = tail;
+  tail.then(() => {
+    if (registrySerial === tail) registrySerial = Promise.resolve();
+  });
   return next;
 }
 async function requireUndeleted(id) {
@@ -63,7 +100,9 @@ function deleteSession(id, target) {
     await requireUndeleted(id);
     const ids = await sessionIds();
     if (!ids.includes(target)) throw Error('Dispatcher session not found.');
-    if (!(await readState(target)).paused) throw Error('Pause that dispatcher before deleting it.');
+    const state = await readMetadata(target);
+    if (!state.paused) throw Error('Pause that dispatcher before deleting it.');
+    await deactivateObservers(state);
     const values = await chrome.storage.local.get([DELETED_KEY]);
     // Keep a tombstone so an already-open dashboard cannot register it again.
     await chrome.storage.local.set({
@@ -71,11 +110,45 @@ function deleteSession(id, target) {
       [DELETED_KEY]: [...(values[DELETED_KEY] || []), target]
     });
     await chrome.storage.local.remove([stateKey(target), tasksKey(target), pausedKey(target)]);
-    pauseRequested.delete(target);
-    pauseEpoch.delete(target);
+    forgetPause(target);
     return { ok: true };
   }));
 }
+// Only explicit deletion tombstones authorize persistent record reclamation.
+// Keep the tombstones themselves: old open dashboards must remain blocked.
+let cleanupInFlight;
+function cleanupDeletedSessions() {
+  if (cleanupInFlight) return cleanupInFlight;
+  const cleanup = withRegistry(async () => {
+    const values = await chrome.storage.local.get([REGISTRY_KEY, DELETED_KEY]);
+    const deleted = values[DELETED_KEY];
+    if (!Array.isArray(deleted) || !deleted.length) return;
+    const ids = [...new Set(deleted.filter(id => typeof id === 'string' && SESSION_ID.test(id)))];
+    const registry = values[REGISTRY_KEY] || [];
+    const remaining = registry.filter(id => !ids.includes(id));
+    if (remaining.length !== registry.length) await chrome.storage.local.set({ [REGISTRY_KEY]: remaining });
+    // Repair a deletion interrupted after the tombstone was saved.
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const batch = ids.slice(offset, offset + 100);
+      const keys = batch.flatMap(id => [stateKey(id), tasksKey(id), pausedKey(id)]);
+      const records = await chrome.storage.local.get(keys);
+      const existing = keys.filter(key => records[key] !== undefined);
+      if (existing.length) await chrome.storage.local.remove(existing);
+      for (const id of batch) if (!serials.has(id)) forgetPause(id);
+    }
+  });
+  cleanupInFlight = cleanup.finally(() => { cleanupInFlight = undefined; });
+  return cleanupInFlight;
+}
+function pruneWorkerBookkeeping(state) {
+  for (const worker of state.workers) {
+    delete worker.lastSeen; // Legacy observation timestamps are never used.
+    if (!worker.reservation && ['ready', 'running', 'awaiting-merge', 'merged'].includes(worker.phase)) {
+      delete worker.dispatchNonce;
+    }
+  }
+}
+
 // Keep checklist records out of the hot worker-state path. Existing embedded
 // checklists migrate on the next write, with both records saved together.
 function metadataFrom(values, id) {
@@ -111,6 +184,7 @@ const readState = async (id = 'legacy') => {
 };
 async function save(state) {
   if (pauseRequested.has(state.id)) state.paused = true;
+  pruneWorkerBookkeeping(state);
   const writeTasks = dirtyTasks.has(state);
   if (writeTasks) {
     state.version = 3;
@@ -575,6 +649,7 @@ async function command(message, id = 'legacy') {
     }
     if (message.pauseEpoch !== undefined && message.pauseEpoch !== (pauseEpoch.get(id) || 0)) throw Error('Start was canceled by Pause.');
     pauseRequested.delete(id);
+    persistedPauseEpoch.delete(id);
     await chrome.storage.local.set({ [pausedKey(id)]: false });
     state.paused = false;
     log(state, 'Dispatching started. Busy chats are observation-only.');
@@ -583,6 +658,7 @@ async function command(message, id = 'legacy') {
   }
   if (message.type === 'reset-pool') {
     if (!state.paused) throw Error('Pause first.');
+    await deactivateObservers(state);
     state.workers = [];
     log(state, 'Pool detached. Browser tabs and their running work were left untouched.');
     await save(state);
@@ -658,12 +734,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   if (message.type === 'pause') {
-    pauseRequested.add(id);
-    pauseEpoch.set(id, (pauseEpoch.get(id) || 0) + 1);
+    const epoch = requestPause(id);
     withRegistry(async () => {
       await requireUndeleted(id);
       await chrome.storage.local.set({ [pausedKey(id)]: true });
       await deactivateObservers(await readMetadata(id));
+      acknowledgePause(id, epoch);
     }).then(() => respond({ ok: true }), error => respond({ ok: false, error: error.message }));
     return true;
   }
@@ -676,6 +752,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === 'chat-dispatcher') tickAll().catch(() => {});
+  if (alarm.name === 'chat-dispatcher-cleanup') cleanupDeletedSessions().catch(() => {});
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   sessionIds().then(ids => Promise.all(ids.map(id => locked(id, async () => {
@@ -697,19 +774,24 @@ chrome.tabs.onRemoved.addListener(tabId => {
 });
 const pauseOnStartup = () => withRegistry(async () => {
   const ids = await sessionIds();
-  for (const id of ids) {
-    pauseRequested.add(id);
-    pauseEpoch.set(id, (pauseEpoch.get(id) || 0) + 1);
-  }
+  const epochs = ids.map(id => [id, requestPause(id)]);
   await chrome.storage.local.set(Object.fromEntries(ids.map(id => [pausedKey(id), true])));
-  await Promise.all(ids.map(async id => deactivateObservers(await readMetadata(id))));
+  await Promise.all(epochs.map(async ([id, epoch]) => {
+    await deactivateObservers(await readMetadata(id));
+    acknowledgePause(id, epoch);
+  }));
 });
 chrome.runtime.onStartup.addListener(pauseOnStartup);
 chrome.runtime.onInstalled.addListener(pauseOnStartup);
 chrome.alarms.create('chat-dispatcher', { periodInMinutes: 0.5 }).catch(() => console.error('Could not schedule the dispatcher alarm.'));
+// Do not reset the hourly schedule whenever the service worker wakes up.
+Promise.resolve(chrome.alarms.get?.('chat-dispatcher-cleanup')).then(alarm => {
+  if (!alarm) return chrome.alarms.create('chat-dispatcher-cleanup', { periodInMinutes: 60 });
+}).catch(() => console.error('Could not schedule dispatcher cleanup.'));
 
 if (globalThis.__GHRC_DISPATCHER_TEST__) Object.assign(globalThis.__GHRC_DISPATCHER_TEST__, {
-  tick, tickAll, command, sendToWorker, sessionIds, readState, listSessions,
+  tick, tickAll, command, sendToWorker, sessionIds, readState, listSessions, locked, cleanupDeletedSessions,
+  runtimeCounts: () => ({ queues: serials.size, pauseRequests: pauseRequested.size, pauseEpochs: pauseEpoch.size }),
 });
 
 })();

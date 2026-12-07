@@ -96,6 +96,25 @@ test('draft replacement still refuses attachments and shared composer context', 
   dom.window.close();
 });
 
+test('expired preparation cannot send and retains its nonce for manual review', async () => {
+  const { dom, w, adapter, advance } = fixture();
+  try {
+    const nonce = 'expired-preparation';
+    const prompt = 'Prepared work';
+    const input = w.document.querySelector('textarea');
+    let clicks = 0;
+    w.document.querySelector('[data-testid="send-button"]').addEventListener('click', () => { clicks++; });
+    assert.equal((await adapter.prepare({ nonce, signature: adapter.snapshot().signature, prompt })).ok, true);
+    advance(15001);
+    adapter.snapshot();
+    assert.equal((await adapter.commit({ nonce })).ok, false);
+    assert.equal(adapter.review({ nonce: 'different', decision: 'not-sent' }).ok, false);
+    assert.equal(adapter.review({ nonce, decision: 'not-sent' }).ok, true);
+    assert.equal(input.value, prompt);
+    assert.equal(clicks, 0);
+  } finally { dom.window.close(); }
+});
+
 test('an edited replacement prompt cannot be sent automatically', async () => {
   const { dom, w, adapter } = fixture();
   const input = w.document.querySelector('textarea');
