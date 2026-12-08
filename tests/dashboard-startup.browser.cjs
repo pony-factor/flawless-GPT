@@ -100,6 +100,8 @@ test("cached dashboard controls and highlights mount before the host page finish
       executablePath: process.env.BROWSER_EXECUTABLE || "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       headless: true, args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
     });
+    context.setDefaultTimeout(10000);
+    context.setDefaultNavigationTimeout(10000);
     // Chromium can expose unrelated service workers in a persistent context.
     // Select this fixture explicitly before touching extension-only APIs.
     const isDashboardWorker = candidate => {
@@ -137,7 +139,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.ok(waitingFrames.every(frame => !frame.headerVisible && !frame.canvasVisible), JSON.stringify(waitingFrames));
     await worker.evaluate(() => globalThis.releaseRepositories());
     await widget.locator(".ghrc-repository").waitFor({ state: "visible" });
-    await page.waitForFunction(() => document.querySelector(".ghrc-youtube-search") && document.querySelector("#ghrc-highlighted-pages"), { timeout: 2000 });
+    await page.waitForFunction(() => document.querySelector(".ghrc-youtube-search") && document.querySelector("#ghrc-highlighted-pages"), undefined, { timeout: 2000 });
     const state = await page.evaluate(() => ({
       ready: document.readyState,
       repositories: document.querySelectorAll(".ghrc-repository").length,
@@ -403,6 +405,8 @@ test("cached dashboard controls and highlights mount before the host page finish
       executablePath: process.env.BROWSER_EXECUTABLE || "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       headless: true, args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
     });
+    context.setDefaultTimeout(10000);
+    context.setDefaultNavigationTimeout(10000);
     const restartedWorker = context.serviceWorkers().find(isDashboardWorker)
       || await context.waitForEvent("serviceworker", { predicate: isDashboardWorker, timeout: 10000 });
     await restartedWorker.evaluate(() => { globalThis.repositoriesReleased = true; });
