@@ -234,6 +234,10 @@ test('a blocked tick does not block another dispatcher session', async t => {
   state.workers.forEach(worker => { worker.tabId += 10; });
   h.sessionStorage.chatDispatcherSessionIds = [other];
   h.sessionStorage['chatDispatcherState:' + other] = state;
+  const getTab = h.sandbox.chrome.tabs.get;
+  h.sandbox.chrome.tabs.get = async id => id > 10 && id <= 20
+    ? { id, windowId: 22, url: h.snapshots[id - 11].url }
+    : getTab(id);
   let release, entered;
   const gate = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
