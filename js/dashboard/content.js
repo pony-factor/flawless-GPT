@@ -492,6 +492,24 @@
       empty.className = "ghrc-search-empty";
       empty.textContent = "No repositories you have interacted with match this search.";
       container.append(empty);
+    } else if (!hasQuery && new Set(matches.map(repository => repository.owner.login.toLowerCase())).size > 1) {
+      // Empty search shows saved external pins grouped in first-seen owner order.
+      // Preserve each owner's pin order, including pins with fallback metadata.
+      const groups = new Map();
+      for (const repository of matches) {
+        const ownerKey = repository.owner.login.toLowerCase();
+        if (!groups.has(ownerKey)) {
+          const group = document.createElement("section");
+          group.className = "ghrc-search-category";
+          const heading = document.createElement("div");
+          heading.className = "ghrc-search-category-heading";
+          heading.textContent = repository.owner.login;
+          group.append(heading);
+          container.append(group);
+          groups.set(ownerKey, group);
+        }
+        groups.get(ownerKey).append(createRepositoryItem(repository, true, pinnedRepositories));
+      }
     } else {
       for (const repository of matches) {
         container.append(createRepositoryItem(repository, true, pinnedRepositories));
