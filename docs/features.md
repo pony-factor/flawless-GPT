@@ -4,6 +4,32 @@ Flawless is an unpacked Chromium Manifest V3 extension for ChatGPT and GitHub. I
 
 For initial installation, credentials, and research publishing setup, see the [README](../README.md). For automated multi-chat implementation tasks, see the [chat dispatcher guide](chat-dispatcher.md).
 
+## Monthly chat projects
+
+Enable **ChatGPT → Monthly chat projects** in the popup or full settings to
+organize new ordinary conversations into native ChatGPT projects named by the
+browser's local calendar month (for example, December 2026).
+
+The homepage, repository dashboard, composer, and native Send interaction are
+unchanged. Flawless waits for the first reply to finish, verifies the new
+conversation's identity, and assigns it using ChatGPT's same-origin project
+interface without redirecting or refreshing the page. The normal conversation
+URL is not rewritten by Flawless; ChatGPT may later use its own project URL.
+The sidebar may reflect the move on its next native refresh.
+
+Only trusted native Send clicks or Enter submissions from the plain homepage
+are eligible. Dispatcher submissions, temporary chats, existing chats, custom
+GPTs, explicit project chats, and ambiguous or attachment-only submissions are
+left alone. The feature is off by default and does not backfill history.
+
+Projects use default memory. The organizer refuses an ambiguous same-name
+project or one whose private/default-memory status cannot be confirmed. Do not
+share the monthly projects. Project creation is serialized across tabs; an
+unconfirmed creation or assignment is not automatically repeated. ChatGPT's
+undocumented project interface may change, in which case Flawless leaves
+unconfirmed chats alone and reports errors in the browser console. A new chat
+must remain open until the first reply completes for automatic organization.
+
 ## Feature overview
 
 The extension:
