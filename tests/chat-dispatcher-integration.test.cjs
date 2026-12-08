@@ -181,6 +181,8 @@ test('dashboard worker limit updates the slider, count, and worker cards', async
     assert.equal(count.textContent, '4 / 2');
     assert.equal(cards(), 4, 'show draining workers rather than hiding assignments');
     assert.equal(slider.disabled, true);
+    // Let the storage listener's asynchronous session refresh finish before closing jsdom.
+    await new Promise(resolve => setImmediate(resolve));
   } finally { window.close(); }
 });
 
