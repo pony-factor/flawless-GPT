@@ -8,6 +8,9 @@ let state = { paused: true, tasks: [], workers: [], events: [] };
 let sessions = [];
 let renderedRepository;
 let deleted = false;
+let sessionsRefresh;
+let sessionsDirty = false;
+let stateRevision = 0;
 const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
 const notice = text => { $('notice').textContent = text; $('notice').hidden = !text; };
 function markDeleted() {
@@ -85,6 +88,11 @@ function render() {
   if (destination) destination.textContent = state.workers.length
     ? state.projectUrl ? 'Project pool: ' + state.projectUrl.split('/')[4] : 'Ordinary ChatGPT pool'
     : 'New pools use your Flawless Project setting.';
+  $('worker-window-status').textContent = state.windowIssue || (Number.isInteger(state.workerWindowId)
+    ? 'New worker tabs stay in the pinned browser window.'
+    : 'The first Start pins the worker window.');
+  $('confirm-window').hidden = !state.windowIssue;
+  $('confirm-window').disabled = !connected || !state.paused;
   $('run-status').textContent = state.paused ? 'Paused' : 'Running';
   $('run-status').classList.toggle('live', !state.paused);
   const repository = state.repository || '';
@@ -93,6 +101,15 @@ function render() {
     renderedRepository = repository;
   }
   $('repository').disabled = !state.paused;
+  const limit = state.workerLimit || 10;
+  $('worker-limit').value = String(limit);
+  $('worker-limit-value').textContent = String(limit);
+  $('worker-limit').disabled = !state.paused || !connected;
+  $('worker-limit-note').textContent = state.workers.length > limit
+    ? `Draining to ${limit} workers on Start; existing assignments finish and detached tabs stay open.`
+    : state.workers.length && state.workers.length < limit
+      ? `Start opens ${limit - state.workers.length} additional worker tabs.`
+      : 'Pause to change concurrency. Existing conversations stay open when reducing the pool.';
   $('prefer-codex-pony').checked = Boolean(state.preferCodexPony);
   $('prefer-codex-pony').disabled = !state.paused || !connected;
   $('replace-existing-drafts').checked = state.replaceExistingDrafts === true;
@@ -100,21 +117,27 @@ function render() {
   $('manifest').disabled = !state.paused || !connected;
   $('checklist-text').disabled = !state.paused || !connected;
   $('import-checklist').disabled = !state.paused || !connected;
-  $('start').disabled = !connected || !state.paused || !state.tasks.length || Boolean(state.workers.length && state.workers.length !== 10);
+  $('start').disabled = !connected || !state.paused || Boolean(state.windowIssue) || !state.tasks.length || state.workers.some(worker => worker.phase === 'opening' || !worker.tabId);
   $('pause').disabled = !connected || state.paused;
   $('reset').disabled = !connected || !state.paused || !state.workers.length;
   const mergedCount = state.tasks.filter(t => t.status === 'merged').length;
   $('merged-count').textContent = mergedCount;
   $('dispatch-success').hidden = mergedCount === 0 || mergedCount !== state.tasks.length;
-  $('active-count').textContent = `${state.workers.length} / 10`;
+  $('active-count').textContent = `${state.workers.length} / ${limit}`;
   $('pending-count').textContent = state.tasks.filter(t => t.status === 'pending').length;
   $('review-count').textContent = state.workers.filter(w => ['review', 'dispatching'].includes(w.phase) || w.error).length;
   $('workers').replaceChildren();
-  for (let i = 0; i < 10; i++) {
-    const worker = state.workers[i];
+  const workers = [...state.workers];
+  const usedSlots = new Set(workers.map(worker => worker.slot));
+  for (let slot = 1; workers.length < limit; slot++) {
+    if (!usedSlots.has(slot)) workers.push({ slot, unbound: true });
+  }
+  workers.sort((a, b) => (a.slot || 0) - (b.slot || 0));
+  for (const [i, entry] of workers.entries()) {
+    const worker = entry.unbound ? null : entry;
     const card = el('article', undefined, `worker ${worker?.phase || ''}`);
     const top = el('div', undefined, 'worker-top');
-    top.append(el('span', `CHAT ${String(i + 1).padStart(2, '0')}`), el('span', undefined, 'dot'));
+    top.append(el('span', `CHAT ${String(entry.slot || i + 1).padStart(2, '0')}`), el('span', undefined, 'dot'));
     card.append(top, el('strong', worker?.taskId || 'Unbound chat'));
     card.append(el('p', worker ? worker.activity || worker.phase.replaceAll('-', ' ') : 'Start creates a fresh chat for this slot.'));
     if (worker?.url) {
@@ -142,11 +165,33 @@ function render() {
   }
 }
 
+function refreshSessions() {
+  sessionsDirty = true;
+  if (!sessionsRefresh) {
+    sessionsRefresh = (async () => {
+      while (sessionsDirty && !deleted) {
+        sessionsDirty = false;
+        sessions = (await request({ type: 'sessions' })).sessions;
+        if (!deleted) render();
+      }
+    })().finally(() => { sessionsRefresh = undefined; });
+  }
+  return sessionsRefresh;
+}
 async function refresh() {
   if (deleted) return;
   if (connected) {
-    state = (await request({ type: 'state' })).state;
-    sessions = (await request({ type: 'sessions' })).sessions;
+    // Storage notifications received during a request are newer than its snapshot.
+    // Retry instead of replacing them with stale worker or task data.
+    let revision;
+    let next;
+    do {
+      revision = stateRevision;
+      next = (await request({ type: 'state' })).state;
+    } while (!deleted && revision !== stateRevision);
+    if (deleted) return;
+    state = next;
+    await refreshSessions();
   }
   if (!deleted) render();
 }
@@ -182,7 +227,15 @@ function initialize() {
     } catch (error) { notice(error.message); }
   });
   $('start').addEventListener('click', () => action({ type: 'start' }));
+  $('confirm-window').addEventListener('click', () => action({ type: 'confirm-window' }));
   $('pause').addEventListener('click', () => action({ type: 'pause' }));
+  $('worker-limit').addEventListener('input', () => {
+    $('worker-limit-value').textContent = $('worker-limit').value;
+  });
+  $('worker-limit').addEventListener('change', async () => {
+    await action({ type: 'preferences', workerLimit: Number($('worker-limit').value) });
+    if (!deleted) render();
+  });
   $('prefer-codex-pony').addEventListener('change', () => action({ type: 'preferences', preferCodexPony: $('prefer-codex-pony').checked }));
   $('replace-existing-drafts').addEventListener('change', () => action({ type: 'preferences', replaceExistingDrafts: $('replace-existing-drafts').checked }));
   $('reset').addEventListener('click', () => action({ type: 'reset-pool' }));
@@ -200,10 +253,19 @@ function initialize() {
       }
       const currentKey = sessionId === 'legacy' ? 'chatDispatcherState' : `chatDispatcherState:${sessionId}`;
       const currentPauseKey = sessionId === 'legacy' ? 'chatDispatcherPaused' : `chatDispatcherPaused:${sessionId}`;
-      if (changes[currentKey]?.newValue) { state = changes[currentKey].newValue; render(); }
+      const currentTasksKey = sessionId === 'legacy' ? 'chatDispatcherTasks' : `chatDispatcherTasks:${sessionId}`;
+      const metadata = changes[currentKey]?.newValue;
+      const tasks = changes[currentTasksKey]?.newValue;
+      if (metadata || Array.isArray(tasks) || changes[currentPauseKey]) {
+        stateRevision++;
+        state = { ...state, ...metadata, tasks: tasks || metadata?.tasks || state.tasks };
+        if (changes[currentPauseKey]?.newValue === true) state.paused = true;
+        render();
+      }
       if (changes[currentPauseKey] || changes.chatDispatcherSessionIds || changes.chatDispatcherDeletedSessionIds || Object.keys(changes).some(key =>
-        key.startsWith('chatDispatcherState:') || key === 'chatDispatcherState')) {
-        refresh().catch(error => notice(error.message));
+        key.startsWith('chatDispatcherState:') || key === 'chatDispatcherState'
+        || key.startsWith('chatDispatcherTasks:') || key === 'chatDispatcherTasks')) {
+        refreshSessions().catch(error => notice(error.message));
       }
     });
   } else {

@@ -2,6 +2,8 @@
   if (globalThis.__ghrcChatDispatcherAdapter?.isAlive?.()) return;
   const context = globalThis.__ghrcExtensionContext;
   const SETTLE_MS = 1500;
+  const WAKE_DEBOUNCE_MS = 1700;
+  const WAKE_INTERVAL_MS = 5000;
   const SEND_READY_MS = 5000;
   const HOMEPAGE_BOOT_ATTR = 'data-ghrc-homepage-booting';
   const projectHome = /^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?\/project\/?$/;
@@ -15,9 +17,12 @@
   let signature = '';
   let stableSince = Date.now();
   let reservation = null;
+  let reservationTimer;
   let submissionPending = false;
   let pendingNonce = null;
   let wakeTimer;
+  let observer = null;
+  let lastWakeAt = -Infinity;
   const visible = node => Boolean(node?.isConnected && node.getClientRects().length
     && getComputedStyle(node).visibility !== 'hidden');
   const all = (root, selector) => [...root.querySelectorAll(selector)].filter(visible);
@@ -67,7 +72,33 @@
     }
   }
 
+  function compactExpiredReservation() {
+    if (reservation?.input && Date.now() > reservation.expires) {
+      reservation = { nonce: reservation.nonce, expires: reservation.expires };
+      clearTimeout(reservationTimer);
+      reservationTimer = undefined;
+      if (!observer && !submissionPending) {
+        signature = '';
+        stableSince = Date.now();
+      }
+    }
+  }
+  function clearReservation() {
+    clearTimeout(reservationTimer);
+    reservationTimer = undefined;
+    reservation = null;
+  }
+  function scheduleReservationCleanup() {
+    clearTimeout(reservationTimer);
+    if (!reservation?.input) return;
+    reservationTimer = setTimeout(() => {
+      reservationTimer = undefined;
+      compactExpiredReservation();
+      if (reservation?.input) scheduleReservationCleanup();
+    }, Math.max(1, reservation.expires - Date.now() + 1));
+  }
   function snapshot() {
+    compactExpiredReservation();
     const input = composer();
     const shared = globalThis.__ghrcMessageQueue?.getDispatcherLifecycle?.();
     const transcript = root();
@@ -171,6 +202,7 @@
       }
       if (nativeSend(input)) {
         reservation = { nonce: message.nonce, input, prompt: message.prompt, signature: before.signature, url: before.url, fresh: before.fresh, expires: Date.now() + 15000 };
+        scheduleReservationCleanup();
         return { ok: true, nonce: message.nonce };
       }
     } while (performance.now() < deadline);
@@ -196,7 +228,7 @@
       || send !== nativeSend(held.input) || send.disabled || /stop|interrupt|steer/i.test(`${send.getAttribute('aria-label')} ${send.getAttribute('data-testid')}`)) {
       return { ok: false, reason: 'Send changed into an unsafe action; nothing sent.' };
     }
-    reservation = null;
+    clearReservation();
     submissionPending = true;
     pendingNonce = held.nonce;
     const previousUser = role('user');
@@ -230,14 +262,16 @@
       if (reservation && reservation.nonce !== message.nonce) return { ok: false, reason: 'A different draft is reserved.' };
       submissionPending = false;
       pendingNonce = null;
-      reservation = null;
+      clearReservation();
+      if (!observer) { signature = ''; stableSince = Date.now(); }
       return { ok: true };
     }
     if (message.decision === 'sent') {
       if (!role('user')?.textContent.includes(`Dispatch reference: ${message.nonce}`) && !snapshot().confirmationText.includes(`DISPATCH_RECEIVED ${message.nonce}`)) return { ok: false, reason: 'Waiting for the task receipt or a verified merge confirmation.' };
       submissionPending = false;
       pendingNonce = null;
-      reservation = null;
+      clearReservation();
+      if (!observer) { signature = ''; stableSince = Date.now(); }
       return { ok: true, url: location.href };
     }
     return { ok: false, reason: 'Unknown review decision.' };
@@ -253,6 +287,12 @@
   const onMessage = (message, sender, respond) => {
     if (!adapter.isAlive() || (context && !context.active())) return;
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'ghrc-chat-dispatcher:observe') {
+      setObserving(message.enabled === true);
+      respond({ ok: true });
+      return;
+    }
+    if (message?.type === 'ghrc-chat-dispatcher:snapshot' && message.observe === true) setObserving(true);
     const operation = message?.type === 'ghrc-chat-dispatcher:snapshot' ? Promise.resolve(snapshot())
       : message?.type === 'ghrc-chat-dispatcher:prepare' ? prepare(message)
       : message?.type === 'ghrc-chat-dispatcher:commit' ? commit(message)
@@ -265,8 +305,11 @@
   function stopDispatcher() {
     if (stopped) return;
     stopped = true;
-    observer.disconnect();
-    clearTimeout(wakeTimer);
+    setObserving(false);
+    clearTimeout(reservationTimer);
+    reservationTimer = undefined;
+    if (reservation?.input) reservation = { nonce: reservation.nonce, expires: reservation.expires };
+    signature = '';
     // Chrome may already have removed the listener when the context died.
     if (!runtimeAlive()) return;
     try { chrome.runtime.onMessage.removeListener(onMessage); }
@@ -277,22 +320,41 @@
       stopDispatcher();
       return false;
     }
-    return true;
+    return observer !== null;
   }
   function handleWakeError(error) {
     if (invalidated(error) || !runtimeAlive()) stopDispatcher();
   }
-  const observer = new MutationObserver(() => {
-    if (!canWake()) return;
-    clearTimeout(wakeTimer);
-    wakeTimer = setTimeout(() => {
+  function setObserving(enabled) {
+    if (!enabled) {
+      observer?.disconnect();
+      observer = null;
+      clearTimeout(wakeTimer);
+      wakeTimer = undefined;
+      compactExpiredReservation();
+      if (!reservation?.input && !submissionPending) {
+        signature = '';
+        stableSince = Date.now();
+      }
+      return;
+    }
+    if (observer || stopped || !runtimeAlive() || (context && !context.active())) return;
+    observer = new MutationObserver(() => {
       if (!canWake()) return;
-      snapshot();
-      try { chrome.runtime.sendMessage({ type: 'ghrc-chat-dispatcher:wake' }).catch(handleWakeError); }
-      catch (error) { handleWakeError(error); }
-    }, 1700);
-  });
-  observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'data-state', 'data-message-status', 'aria-busy', HOMEPAGE_BOOT_ATTR] });
+      clearTimeout(wakeTimer);
+      // Preserve the quiet period, but never send routine wakes less than five seconds apart.
+      const delay = Math.max(WAKE_DEBOUNCE_MS, WAKE_INTERVAL_MS - (Date.now() - lastWakeAt));
+      wakeTimer = setTimeout(() => {
+        wakeTimer = undefined;
+        if (!canWake()) return;
+        snapshot();
+        lastWakeAt = Date.now();
+        try { chrome.runtime.sendMessage({ type: 'ghrc-chat-dispatcher:wake' }).catch(handleWakeError); }
+        catch (error) { handleWakeError(error); }
+      }, delay);
+    });
+    observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'data-state', 'data-message-status', 'aria-busy', HOMEPAGE_BOOT_ATTR] });
+  }
   context?.onStop(stopDispatcher);
   snapshot();
 })();
