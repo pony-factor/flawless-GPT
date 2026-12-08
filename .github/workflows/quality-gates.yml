@@ -121,7 +121,7 @@ jobs:
         include:
           - name: Chromium extension startup
             command: |
-              node --test tests/compact-startup.browser.cjs tests/dashboard-startup.browser.cjs tests/refresh-view.browser.cjs
+              node --test tests/compact-startup.browser.cjs tests/dashboard-startup.browser.cjs tests/refresh-view.browser.cjs tests/dispatcher-settings.browser.cjs
               node --test --test-name-pattern="reasoning policy" tests/chat-display.browser.cjs
           - name: Chromium message queue and delivery
             command: node --test --test-name-pattern='^(?!.*(?:[Ss]croll|[Rr]eflow|[Cc]lipboard|[Aa]ttachment|[Aa]pp (mention|identity|chip|restoration)|[Pp]lugin|file (bytes|cards)|queues an image|saved image-only|selected text|[Cc]omposer|[Dd]raft|[Rr]esponse|[Aa]ssistant|[Gg]enerat|[Tt]hinking|[Hh]istory|[Ww]ork completion|image-only reply|[Cc]ompletion|[Ss]treaming)).*$' tests/message-queue.browser.cjs

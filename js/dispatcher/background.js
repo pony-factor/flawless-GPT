@@ -1,9 +1,90 @@
 (() => {
 "use strict";
-const { POOL_SIZE, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, REPOSITORY, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, scopedPrompt, mergeReminder, canAssign, shouldRotate } = globalThis.__ghrcDispatcherCore;
+const { POOL_SIZE, MIN_WORKERS, MAX_WORKERS, validWorkerLimit, workerLimit, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, REPOSITORY, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, scopedPrompt, mergeReminder, canAssign, shouldRotate } = globalThis.__ghrcDispatcherCore;
 
 const temporaryChat = url => /^https:\/\/chatgpt\.com\/(?:g\/g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?\/)?c\/local-chatgpt(?:%3a|:)[A-Za-z0-9-]+(?:[?#].*)?$/i.test(url || '');
 const workerHome = state => state.projectUrl || HOME;
+const validWindowId = id => Number.isInteger(id) && id >= 0;
+const WINDOW_EPOCH_KEY = 'chatDispatcherWindowEpoch';
+let windowEpochPromise;
+function browserWindowEpoch() {
+  if (!windowEpochPromise) windowEpochPromise = (async () => {
+    const values = await chrome.storage.session.get([WINDOW_EPOCH_KEY]);
+    if (typeof values[WINDOW_EPOCH_KEY] === 'string') return values[WINDOW_EPOCH_KEY];
+    const epoch = crypto.randomUUID();
+    await chrome.storage.session.set({ [WINDOW_EPOCH_KEY]: epoch });
+    return epoch;
+  })().catch(error => { windowEpochPromise = undefined; throw error; });
+  return windowEpochPromise;
+}
+async function availableWindow(id) {
+  if (!validWindowId(id)) return false;
+  try {
+    const window = await chrome.windows.get(id);
+    return window.id === id && window.type === 'normal';
+  } catch { return false; }
+}
+async function pinWorkerWindow(state, id) {
+  if (!await availableWindow(id)) throw Error('Open the dispatcher in the intended normal browser window.');
+  state.workerWindowId = id;
+  state.workerWindowEpoch = await browserWindowEpoch();
+  state.windowIssue = null;
+}
+async function pauseForWindow(state, reason) {
+  state.paused = true;
+  if (state.windowIssue !== reason) log(state, reason);
+  state.windowIssue = reason;
+  await save(state);
+  await deactivateObservers(state);
+}
+async function ensureWorkerWindow(state, dashboardWindowId) {
+  if (state.windowIssue) throw Error(state.windowIssue);
+  if (validWindowId(state.workerWindowId)) {
+    if (state.workerWindowEpoch !== await browserWindowEpoch()) {
+      const reason = 'The browser session changed. Confirm the worker window before resuming.';
+      await pauseForWindow(state, reason);
+      throw Error(reason);
+    }
+    if (!await availableWindow(state.workerWindowId)) {
+      const reason = 'The original worker window is unavailable. Confirm a new window before resuming.';
+      await pauseForWindow(state, reason);
+      throw Error(reason);
+    }
+    return;
+  }
+  // Migrate legacy pools from the first surviving, identity-matched worker.
+  // Never infer their destination from the focused window or a remote dashboard.
+  let id = dashboardWindowId;
+  if (state.workers.length) {
+    id = undefined;
+    for (const worker of [...state.workers].sort((a, b) => a.slot - b.slot)) {
+      if (!worker.tabId) continue;
+      const tab = await chrome.tabs.get(worker.tabId).catch(() => null);
+      if (tab && (tab.url === worker.url || (worker.fresh && sameFreshURL(tab.url, worker.url)))
+        && await availableWindow(tab.windowId)) { id = tab.windowId; break; }
+    }
+  }
+  if (!await availableWindow(id)) {
+    const reason = 'The original worker window could not be determined. Confirm a window before resuming.';
+    await pauseForWindow(state, reason);
+    throw Error(reason);
+  }
+  await pinWorkerWindow(state, id);
+  await save(state);
+}
+async function createWorkerTab(state) {
+  await ensureWorkerWindow(state);
+  try {
+    return await chrome.tabs.create({ url: workerHome(state), active: false, windowId: state.workerWindowId });
+  } catch (error) {
+    // The window can close between validation and tab creation. Never retry
+    // without a windowId or redirect the task to the currently focused window.
+    if (!await availableWindow(state.workerWindowId)) {
+      await pauseForWindow(state, 'The original worker window closed during tab creation. Confirm a new window before resuming.');
+    }
+    throw error;
+  }
+}
 async function configuredHome() {
   const { chatDispatcherProjectUrl } = await chrome.storage.local.get(['chatDispatcherProjectUrl']);
   const value = String(chatDispatcherProjectUrl || '').trim();
@@ -18,7 +99,7 @@ const SESSION_ID = /^(?:legacy|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[
 const stateKey = id => id === 'legacy' ? 'chatDispatcherState' : `chatDispatcherState:${id}`;
 const tasksKey = id => id === 'legacy' ? 'chatDispatcherTasks' : `chatDispatcherTasks:${id}`;
 const pausedKey = id => id === 'legacy' ? 'chatDispatcherPaused' : `chatDispatcherPaused:${id}`;
-const blank = id => ({ id, version: 2, paused: true, repository: '', replaceExistingDrafts: false, tasks: [], workers: [], events: [] });
+const blank = id => ({ id, version: 2, paused: true, repository: '', replaceExistingDrafts: false, workerLimit: POOL_SIZE, tasks: [], workers: [], events: [] });
 const serials = new Map();
 const pauseRequested = new Set();
 const pauseEpoch = new Map();
@@ -154,6 +235,7 @@ function pruneWorkerBookkeeping(state) {
 function metadataFrom(values, id) {
   const state = values[stateKey(id)] || blank(id);
   state.id = id;
+  state.workerLimit = workerLimit(state);
   if (values[pausedKey(id)] || pauseRequested.has(id)) state.paused = true;
   return state;
 }
@@ -213,7 +295,7 @@ async function listSessions() {
     const state = await readMetadata(id);
     const summary = state.taskSummary || summarizeTasks(state.tasks || []);
     sessions.push({ id, repository: state.repository, paused: state.paused, tasks: summary.total,
-      merged: summary.merged, workers: state.workers.length });
+      merged: summary.merged, workers: state.workers.length, workerLimit: workerLimit(state) });
   }
   return sessions;
 }
@@ -262,6 +344,10 @@ async function sendToWorker(state, worker, task, prompt) {
     if (!worker.fresh || !sameFreshURL(observed.url, worker.url)) throw Error('Worker conversation changed.');
     worker.url = observed.url;
   }
+  if (!await availableWindow(state.workerWindowId)) {
+    await pauseForWindow(state, 'The original worker window closed before submission. Confirm a new window before resuming.');
+    return false;
+  }
   const nonce = crypto.randomUUID();
   // Persist the reservation before any UI mutation. A service-worker restart
   // leaves this slot blocked for review instead of replaying an uncertain send.
@@ -280,6 +366,19 @@ async function sendToWorker(state, worker, task, prompt) {
   }
   // Pause may have been pressed while prepare was in flight. Check persisted
   // state, not only the in-memory copy loaded at the start of this cycle.
+  if (await isPaused(state.id)) {
+    state.paused = true;
+    worker.phase = 'review';
+    worker.error = 'Paused after preparation; the draft was left unsent.';
+    await save(state);
+    return false;
+  }
+  if (!await availableWindow(state.workerWindowId)) {
+    worker.phase = 'review';
+    worker.error = 'The worker window closed after preparation; the draft was left unsent.';
+    await pauseForWindow(state, worker.error);
+    return false;
+  }
   if (await isPaused(state.id)) {
     state.paused = true;
     worker.phase = 'review';
@@ -335,6 +434,12 @@ async function finishRotation(state, worker) {
     return false;
   }
   const replacement = await chrome.tabs.get(rotation.newTabId);
+  if (replacement.windowId !== state.workerWindowId) {
+    worker.phase = 'review';
+    worker.error = 'Replacement chat is outside the pinned worker window. Original chat was not closed.';
+    await pauseForWindow(state, worker.error);
+    return false;
+  }
   if (!replacement.url || replacement.pendingUrl) {
     worker.activity = 'Waiting for the replacement destination to load';
     await save(state);
@@ -376,9 +481,15 @@ async function rotateWorker(state, worker) {
   worker.rotation = { previousTabId: worker.tabId, previousUrl: worker.url };
   await save(state);
   try {
-    const replacement = await chrome.tabs.create({ url: workerHome(state), active: false });
+    const replacement = await createWorkerTab(state);
     worker.rotation.newTabId = replacement.id;
     await save(state);
+    if (replacement.windowId !== state.workerWindowId) {
+      worker.phase = 'review';
+      worker.error = 'Replacement chat opened outside the pinned worker window. Original chat was not closed.';
+      await pauseForWindow(state, worker.error);
+      return false;
+    }
   } catch (error) {
     // If creating the replacement failed, leave the verified old chat intact.
     // Do not automatically repeat a possibly successful, unrecorded creation.
@@ -407,14 +518,32 @@ async function verify(confirmation) {
     mergeCommit: pr.merged === true ? pr.merge_commit_sha : null };
 }
 
+// A smaller target drains the existing pool without discarding assignments or
+// closing browser tabs. No new assignment is made while the pool is oversized.
+const draining = state => state.workers.length > workerLimit(state);
+async function retireWorker(state, worker) {
+  if (!draining(state) || worker.reservation || worker.rotation
+    || !(worker.phase === 'merged' || (worker.phase === 'ready' && !worker.taskId))
+    || await isPaused(state.id)) return false;
+  await deactivateObservers({ workers: [worker] });
+  state.workers = state.workers.filter(candidate => candidate !== worker);
+  log(state, `Slot ${worker.slot}: retired during pool reduction; chat left open at ${worker.url}.`);
+  await save(state);
+  return true;
+}
+
 async function tick(id = 'legacy') {
   const state = await readState(id);
-  if (state.paused || state.workers.length !== POOL_SIZE) return;
+  if (state.paused || state.workers.length < workerLimit(state)
+    || state.workers.some(worker => worker.phase === 'opening' || !worker.tabId)) return;
   // Migrate once before repeated pause checks so they never load the checklist.
   if (dirtyTasks.has(state)) await save(state);
   try {
-    for (const worker of state.workers) {
-      if (await isPaused(id) || sessionComplete(state)) return;
+    try { await ensureWorkerWindow(state); }
+    catch (error) { if (state.windowIssue) return; throw error; }
+    const workers = draining(state) ? [...state.workers].sort((a, b) => b.slot - a.slot) : [...state.workers];
+    for (const worker of workers) {
+      if (await isPaused(id) || (!draining(state) && sessionComplete(state))) return;
       if (worker.phase === 'review' && worker.reservation?.kind === 'task') {
         // Recovery observes exact task merge proof only; it never retries a send.
         try {
@@ -502,7 +631,7 @@ async function tick(id = 'legacy') {
           }
           const merged = worker.pendingTaskIds.every(id => worker.verifiedTaskIds.includes(id));
           if (merged) worker.phase = 'merged';
-          if (sessionComplete(state)) {
+          if (!draining(state) && sessionComplete(state)) {
             await save(state);
             return;
           }
@@ -516,6 +645,12 @@ async function tick(id = 'legacy') {
             await save(state);
             continue;
           }
+        }
+        if (draining(state)) {
+          if (await retireWorker(state, worker)) continue;
+          if (canAssign(worker)) worker.activity = 'Waiting for pool reduction';
+          await save(state);
+          continue;
         }
         if (canAssign(worker) && !draftBlocksDispatch(state, observed)) {
           if (shouldRotate(state.tasks, worker)) {
@@ -544,7 +679,7 @@ async function tick(id = 'legacy') {
   } finally {
     // Pause bypasses the session queue. Repeat cleanup after any in-flight tick
     // so a snapshot that raced with Pause cannot leave an observer enabled.
-    if (sessionComplete(state) && !state.paused && !pauseRequested.has(id)) {
+    if (!draining(state) && sessionComplete(state) && !state.paused && !pauseRequested.has(id)) {
       state.paused = true;
       log(state, 'All tasks verified. Dispatcher observation stopped.');
       await save(state);
@@ -563,6 +698,10 @@ async function command(message, id = 'legacy') {
   if (message.type === 'sessions') return { ok: true, sessions: await listSessions() };
   if (message.type === 'preferences') {
     if (!state.paused) throw Error('Pause before changing dispatcher preferences.');
+    if ('workerLimit' in message) {
+      if (!validWorkerLimit(message.workerLimit)) throw Error(`Choose a whole number of workers from ${MIN_WORKERS} to ${MAX_WORKERS}.`);
+      state.workerLimit = message.workerLimit;
+    }
     if ('preferCodexPony' in message) {
       if (typeof message.preferCodexPony !== 'boolean') throw Error('Invalid publishing preference.');
       state.preferCodexPony = message.preferCodexPony;
@@ -571,6 +710,14 @@ async function command(message, id = 'legacy') {
       if (typeof message.replaceExistingDrafts !== 'boolean') throw Error('Invalid draft replacement preference.');
       state.replaceExistingDrafts = message.replaceExistingDrafts;
     }
+    await save(state);
+    return { ok: true };
+  }
+  if (message.type === 'confirm-window') {
+    if (!state.paused) throw Error('Pause before changing the worker window.');
+    if (!state.windowIssue) throw Error('The worker window is already pinned.');
+    await pinWorkerWindow(state, message.dashboardWindowId);
+    log(state, 'Confirmed the worker window. Existing worker tabs and assignments were retained.');
     await save(state);
     return { ok: true };
   }
@@ -594,7 +741,8 @@ async function command(message, id = 'legacy') {
   if (message.type === 'bind') {
     if (!state.paused) throw Error('Pause before changing the pool.');
     if (state.workers.length) throw Error('Reset the existing pool before rebinding.');
-    if (!Array.isArray(message.tabIds) || message.tabIds.length !== POOL_SIZE || new Set(message.tabIds).size !== POOL_SIZE) throw Error('Select exactly ten different conversation tabs.');
+    const limit = workerLimit(state);
+    if (!Array.isArray(message.tabIds) || message.tabIds.length !== limit || new Set(message.tabIds).size !== limit) throw Error(`Select exactly ${limit} different conversation tabs.`);
     // Prevent two independent dispatchers from controlling the same browser tab.
     for (const otherId of await sessionIds()) {
       if (otherId === id) continue;
@@ -605,9 +753,11 @@ async function command(message, id = 'legacy') {
       }
     }
     const workers = [];
+    let adoptedWindowId;
     for (const tabId of message.tabIds) {
       const tab = await chrome.tabs.get(tabId);
       if (!CHAT_URL.test(tab.url || '')) throw Error('Only existing ChatGPT conversation tabs can be bound.');
+      if (adoptedWindowId === undefined) adoptedWindowId = tab.windowId;
       // Inject into already-open tabs without reloading or interrupting them.
       await chrome.scripting.executeScript({ target: { tabId }, files: ['js/composer/chat-dispatcher.js'] });
       const s = await snapshot(tabId);
@@ -620,33 +770,51 @@ async function command(message, id = 'legacy') {
       const task = state.tasks.find(candidate => candidate.id === taskId);
       if (task) { task.status = 'running'; task.chatUrl = tab.url; markTasks(state); }
     }
+    await pinWorkerWindow(state, adoptedWindowId);
     state.workers = workers;
     const firstProject = projectId(workers[0].url);
     state.projectUrl = firstProject && workers.every(worker => matchesConversation(worker.url, workers[0].url)) ? HOME + 'g/' + firstProject + '/project' : '';
-    log(state, 'Adopted ten existing chats. No prompts were sent.');
+    log(state, `Adopted ${workers.length} existing chats. No prompts were sent.`);
     await save(state);
     return { ok: true };
   }
   if (message.type === 'start') {
     if (message.pauseEpoch !== undefined && message.pauseEpoch !== (pauseEpoch.get(id) || 0)) throw Error('Start was canceled by Pause.');
     if (state.workers.some(worker => worker.phase === 'opening' || !worker.tabId)) throw Error('Pool creation was interrupted. Pause and detach the incomplete pool before starting again.');
-    if (state.workers.length && state.workers.length !== POOL_SIZE) throw Error('The pool is incomplete. Pause and detach it before starting again.');
     if (!state.tasks.some(task => task.status === 'pending') && !state.workers.length) throw Error('Import checklist tasks first.');
     await githubRead(state.repository);
-    if (!state.workers.length) {
-      const home = await configuredHome();
-      state.projectUrl = home === HOME ? '' : home;
-      // Persist each opening reservation before creating a tab. A crash never replays it.
-      state.workers = Array.from({ length: POOL_SIZE }, (_, i) => ({ slot: i + 1, phase: 'opening', fresh: true }));
+    await ensureWorkerWindow(state, message.dashboardWindowId);
+    const limit = workerLimit(state);
+    if (state.workers.length < limit) {
+      if (!state.workers.length) {
+        const home = await configuredHome();
+        state.projectUrl = home === HOME ? '' : home;
+      }
+      // Reserve new slots durably before creating tabs. Existing worker IDs,
+      // recovery records, and the original Project destination are retained.
+      const used = new Set(state.workers.map(worker => worker.slot));
+      const additions = [];
+      for (let slot = 1; state.workers.length + additions.length < limit; slot++) {
+        if (used.has(slot)) continue;
+        additions.push({ slot, phase: 'opening', fresh: true });
+      }
+      state.workers.push(...additions);
       await save(state);
-      for (const worker of state.workers) {
+      for (const worker of additions) {
         if (message.pauseEpoch !== undefined && message.pauseEpoch !== (pauseEpoch.get(id) || 0)) throw Error('Start was canceled by Pause.');
-        const tab = await chrome.tabs.create({ url: workerHome(state), active: false });
+        const tab = await createWorkerTab(state);
         Object.assign(worker, { tabId: tab.id, url: workerHome(state), phase: 'ready', reminderSent: false });
+        if (tab.windowId !== state.workerWindowId) {
+          worker.phase = 'review';
+          worker.error = 'New worker opened outside the pinned window; inspect it before proceeding.';
+          await pauseForWindow(state, worker.error);
+          throw Error(worker.error);
+        }
         await save(state);
       }
-      log(state, 'Created ten fresh chats. These same chats will be reused after verified merges.');
+      log(state, `Created ${additions.length} fresh chats. Existing workers are retained.`);
     }
+    if (draining(state)) log(state, `Reducing the pool to ${limit} workers after current assignments finish.`);
     if (message.pauseEpoch !== undefined && message.pauseEpoch !== (pauseEpoch.get(id) || 0)) throw Error('Start was canceled by Pause.');
     pauseRequested.delete(id);
     persistedPauseEpoch.delete(id);
@@ -660,6 +828,9 @@ async function command(message, id = 'legacy') {
     if (!state.paused) throw Error('Pause first.');
     await deactivateObservers(state);
     state.workers = [];
+    state.workerWindowId = null;
+    state.workerWindowEpoch = null;
+    state.windowIssue = null;
     log(state, 'Pool detached. Browser tabs and their running work were left untouched.');
     await save(state);
     return { ok: true };
@@ -701,22 +872,69 @@ async function command(message, id = 'legacy') {
   throw Error('Unsupported command.');
 }
 
-// Independent session queues allow overlapping manifests and background work.
-async function tickAll(tabId = null) {
-  const ids = await sessionIds();
-  await Promise.all(ids.map(id => locked(id, async () => {
-    if (tabId !== null) {
-      const state = await readMetadata(id);
-      if (!state.workers.some(worker => worker.tabId === tabId
-        || worker.rotation?.newTabId === tabId)) return;
-    }
+// A tick reads current state, so duplicate wake requests need no separate
+// queue entry. Reserve the trailing tick at its original position in the
+// session FIFO; explicit commands still use locked() individually.
+const pendingTicks = new Map();
+function scheduleTick(id) {
+  if (pendingTicks.has(id)) return pendingTicks.get(id);
+  const next = locked(id, async () => {
+    pendingTicks.delete(id);
+    // A deletion could have been queued before this tick.
+    await requireUndeleted(id);
     await tick(id);
-  })));
+  });
+  pendingTicks.set(id, next);
+  next.catch(() => {});
+  return next;
+}
+
+// Batch wake routing as well: at most one active lookup and one accumulated
+// batch. Routing never waits for a session's tick, so slow sessions cannot
+// stall independent worker pools. An alarm covers every session in its batch.
+let pendingSweep = null;
+let routingSweep = null;
+function tickAll(tabId = null) {
+  if (!pendingSweep) pendingSweep = { all: false, tabs: new Set() };
+  if (tabId === null) {
+    pendingSweep.all = true;
+    pendingSweep.tabs.clear();
+  } else if (!pendingSweep.all) {
+    pendingSweep.tabs.add(tabId);
+    // Bound the routing batch even when many distinct tabs wake together.
+    if (pendingSweep.tabs.size > 128) {
+      pendingSweep.all = true;
+      pendingSweep.tabs.clear();
+    }
+  }
+  if (!routingSweep) {
+    routingSweep = Promise.resolve().then(async () => {
+      try {
+        while (pendingSweep) {
+          const batch = pendingSweep;
+          pendingSweep = null;
+          try {
+            const ids = await sessionIds();
+            await Promise.allSettled(ids.map(async id => {
+              const state = await readMetadata(id);
+              if (state.paused) return;
+              if (!batch.all && !state.workers.some(worker => batch.tabs.has(worker.tabId)
+                || batch.tabs.has(worker.rotation?.newTabId))) return;
+              scheduleTick(id);
+            }));
+          } catch { /* The next wake or fallback alarm can retry routing. */ }
+        }
+      } finally {
+        routingSweep = null;
+      }
+    });
+  }
+  return routingSweep;
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.type === 'ghrc-chat-dispatcher:wake' && sender.id === chrome.runtime.id && sender.tab && (CHAT_URL.test(sender.url || '') || isFreshURL(sender.url))) {
-    tickAll(sender.tab.id).catch(() => {});
+    tickAll(sender.tab.id);
     respond({ ok: true });
     return;
   }
@@ -743,16 +961,33 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     }).then(() => respond({ ok: true }), error => respond({ ok: false, error: error.message }));
     return true;
   }
-  if (message.type === 'start') message = { ...message, pauseEpoch: pauseEpoch.get(id) || 0 };
+  if (message.type === 'start' || message.type === 'confirm-window') {
+    // Use the actual extension-page sender, not a supplied window ID or focus.
+    message = { ...message, dashboardWindowId: sender.tab?.windowId, pauseEpoch: pauseEpoch.get(id) || 0 };
+  }
   locked(id, () => command(message, id)).then(result => {
     respond(result);
-    if (message.type === 'start') locked(id, () => tick(id)).catch(() => {});
+    if (message.type === 'start') scheduleTick(id);
   }, error => respond({ ok: false, error: error.message }));
   return true;
 });
 chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm.name === 'chat-dispatcher') tickAll().catch(() => {});
+  if (alarm.name === 'chat-dispatcher') tickAll();
   if (alarm.name === 'chat-dispatcher-cleanup') cleanupDeletedSessions().catch(() => {});
+});
+chrome.windows.onRemoved.addListener(windowId => {
+  sessionIds().then(async ids => {
+    await Promise.allSettled(ids.map(async id => {
+      const metadata = await readMetadata(id);
+      if (metadata.workerWindowId !== windowId) return;
+      await locked(id, async () => {
+        await requireUndeleted(id);
+        const state = await readState(id);
+        if (state.workerWindowId !== windowId || state.windowIssue) return;
+        await pauseForWindow(state, 'The original worker window closed. Confirm a new window before resuming.');
+      });
+    }));
+  }).catch(() => {});
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   sessionIds().then(ids => Promise.all(ids.map(id => locked(id, async () => {
@@ -790,8 +1025,9 @@ Promise.resolve(chrome.alarms.get?.('chat-dispatcher-cleanup')).then(alarm => {
 }).catch(() => console.error('Could not schedule dispatcher cleanup.'));
 
 if (globalThis.__GHRC_DISPATCHER_TEST__) Object.assign(globalThis.__GHRC_DISPATCHER_TEST__, {
-  tick, tickAll, command, sendToWorker, sessionIds, readState, listSessions, locked, cleanupDeletedSessions,
-  runtimeCounts: () => ({ queues: serials.size, pauseRequests: pauseRequested.size, pauseEpochs: pauseEpoch.size }),
+  tick, tickAll, scheduleTick, command, sendToWorker, sessionIds, readState, listSessions, locked, cleanupDeletedSessions,
+  drainWakeRouting: () => routingSweep || Promise.resolve(),
+  runtimeCounts: () => ({ queues: serials.size, pendingTicks: pendingTicks.size, pauseRequests: pauseRequested.size, pauseEpochs: pauseEpoch.size }),
 });
 
 })();
