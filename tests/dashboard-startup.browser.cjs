@@ -35,7 +35,10 @@ test("cached dashboard controls and highlights mount before the host page finish
   fs.writeFileSync(path.join(extension, workerScript), `
     chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (message.type === "load-repositories") {
-        const respond = () => {
+        const respond = async () => {
+          const { ownerOrder, fixtureMetadataUnavailable } = await chrome.storage.local.get({
+            ownerOrder: ["octo"], fixtureMetadataUnavailable: false,
+          });
           const repository = (owner, name, type) => ({
             name, fullName: owner + "/" + name, url: "https://github.com/" + owner + "/" + name,
             pushedAt: new Date().toISOString(), owner: {login: owner, type, displayName: owner, avatarUrl: ""},
@@ -43,17 +46,18 @@ test("cached dashboard controls and highlights mount before the host page finish
           const local = repository("octo", "example", "User");
           const external = repository("external", "project", "Organization");
           const other = repository("external", "other", "Organization");
-          reply({ok:true,mode:"public",ownerOrder:globalThis.includeExternalOwner ? ["octo","external"] : ["octo"],
-            repositories:globalThis.includeExternalOwner ? [local,other] : [local],
-            searchRepositories:[local,external,other]});
+          const second = repository("another", "second", "Organization");
+          reply({ok:true,mode:"public",ownerOrder,
+            repositories:ownerOrder.includes("external") ? [local,other] : [local],
+            searchRepositories:fixtureMetadataUnavailable ? [local,other,second] : [local,external,other,second]});
         };
         if (globalThis.repositoriesReleased) {
-          respond();
-          return;
+          void respond();
+          return true;
         }
         globalThis.releaseRepositories = () => {
           globalThis.repositoriesReleased = true;
-          respond();
+          void respond();
         };
         return true;
       }
@@ -96,6 +100,8 @@ test("cached dashboard controls and highlights mount before the host page finish
       executablePath: process.env.BROWSER_EXECUTABLE || "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       headless: true, args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
     });
+    context.setDefaultTimeout(10000);
+    context.setDefaultNavigationTimeout(10000);
     // Chromium can expose unrelated service workers in a persistent context.
     // Select this fixture explicitly before touching extension-only APIs.
     const isDashboardWorker = candidate => {
@@ -133,7 +139,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.ok(waitingFrames.every(frame => !frame.headerVisible && !frame.canvasVisible), JSON.stringify(waitingFrames));
     await worker.evaluate(() => globalThis.releaseRepositories());
     await widget.locator(".ghrc-repository").waitFor({ state: "visible" });
-    await page.waitForFunction(() => document.querySelector(".ghrc-youtube-search") && document.querySelector("#ghrc-highlighted-pages"), { timeout: 2000 });
+    await page.waitForFunction(() => document.querySelector(".ghrc-youtube-search") && document.querySelector("#ghrc-highlighted-pages"), undefined, { timeout: 2000 });
     const state = await page.evaluate(() => ({
       ready: document.readyState,
       repositories: document.querySelectorAll(".ghrc-repository").length,
@@ -288,7 +294,6 @@ test("cached dashboard controls and highlights mount before the host page finish
     await repoSearch.press("Escape");
     await searchResults.waitFor({ state: "hidden" });
     await worker.evaluate(async () => {
-      globalThis.includeExternalOwner = true;
       await chrome.storage.local.set({ ownerOrder: ["octo", "external"] });
     });
     const externalColumn = widget.locator('.ghrc-owner-column[aria-label="external repositories"]');
@@ -299,11 +304,121 @@ test("cached dashboard controls and highlights mount before the host page finish
     await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
     await repoSearch.press("Escape");
 
+    // Removing a column returns its saved pins to empty search, including
+    // when search is already focused and the dashboard is rebuilt.
+    await repoSearch.click();
+    await worker.evaluate(() => chrome.storage.local.set({ ownerOrder: ["octo"] }));
+    await externalColumn.waitFor({ state: "detached" });
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    assert.equal(await repoSearch.inputValue(), "");
+    await repoSearch.press("Escape");
+    await searchResults.waitFor({ state: "hidden" });
+
+    // The configured shortcut has the same behavior as a mouse click.
+    await worker.evaluate(() => chrome.storage.local.set({
+      repositorySearchShortcut: { key: "k", ctrl: true, shift: true },
+    }));
+    await widget.locator(".ghrc-search kbd").filter({ hasText: "Ctrl+Shift+K" }).waitFor();
+    await page.keyboard.press("Control+Shift+K");
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    assert.equal(await repoSearch.inputValue(), "");
+    assert.equal(await repoSearch.evaluate(input => input === document.activeElement), true);
+
+    // A real mouse click must reach the repository link, not be swallowed by
+    // empty-search dismissal. Prevent navigation only after observing the click.
+    const externalLink = searchResults.locator('a.ghrc-repository-link[href="https://github.com/external/project"]');
+    await externalLink.evaluate(link => link.addEventListener("click", event => {
+      event.preventDefault();
+      link.dataset.testClicked = "true";
+    }, { once: true }));
+    await externalLink.click();
+    assert.equal(await externalLink.getAttribute("data-test-clicked"), "true");
+    assert.equal(await searchResults.isVisible(), true);
+
+    // Unpinning the last result hides the empty list but keeps search usable.
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).click();
+    await searchResults.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => {
+      const input = document.querySelector(".ghrc-search input");
+      return input && document.activeElement === input;
+    });
+    assert.deepEqual(await worker.evaluate(async () => (await chrome.storage.local.get("pinnedRepositories")).pinnedRepositories), []);
+    await repoSearch.fill("external/project");
+    await externalPin.click();
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    await repoSearch.press("Escape");
+
+    // Pins from multiple owners are grouped in saved order; each owner keeps
+    // its own pin order. Duplicate interaction/custom results are collapsed.
+    await worker.evaluate(() => chrome.storage.local.set({
+      pinnedRepositories: ["another/second", "external/other", "external/project", "missing/gone"],
+      enableCustomRepositorySearch: true,
+      customRepositorySearchOverrides: [{
+        name: "project", fullName: "EXTERNAL/PROJECT", url: "https://github.com/external/project",
+        owner: { login: "external", type: "Organization" },
+      }],
+    }));
+    await widget.locator(".ghrc-search-override-toggle").waitFor();
+    await repoSearch.click();
+    await searchResults.getByRole("button", { name: "Unpin missing/gone", exact: true }).waitFor();
+    await searchResults.locator(".ghrc-search-category").last().waitFor();
+    assert.deepEqual(await searchResults.locator(".ghrc-search-category").evaluateAll(categories =>
+      categories.map(category => category.querySelector(".ghrc-search-category-heading").textContent)), ["another", "external", "missing"]);
+    assert.deepEqual(await searchResults.locator(".ghrc-repository-name").allTextContents(),
+      ["another/second", "external/other", "external/project", "missing/gone"]);
+    assert.equal(await searchResults.locator('a.ghrc-repository-link[href="https://github.com/missing/gone"]').count(), 1);
+    await repoSearch.fill("external/project");
+    assert.deepEqual(await searchResults.locator(".ghrc-repository-name").allTextContents(), ["external/project"]);
+    await repoSearch.press("Escape");
+    // Simulate missing metadata after a refresh, without removing the saved pin.
+    await worker.evaluate(() => chrome.storage.local.set({
+      fixtureMetadataUnavailable: true, enableCustomRepositorySearch: false,
+    }));
+    await widget.locator(".ghrc-search-override-toggle").waitFor({ state: "detached" });
+    await repoSearch.click();
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    assert.equal(await externalLink.getAttribute("href"), "https://github.com/external/project");
+    await repoSearch.press("Escape");
+
+    // A page reload must not discard the saved external pins.
+    stalledResponse?.end();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await widget.locator(".ghrc-columns .ghrc-repository").waitFor();
+    await repoSearch.click();
+    await searchResults.getByRole("button", { name: "Unpin missing/gone", exact: true }).waitFor();
+    assert.deepEqual(await searchResults.locator(".ghrc-repository-name").allTextContents(),
+      ["another/second", "external/other", "external/project", "missing/gone"]);
+    await repoSearch.press("Escape");
+    assert.deepEqual(errors, []);
+
     await page.route("https://wooten.link/", route => route.fulfill({ body: "WootenLink" }));
     await Promise.all([
       page.waitForURL("https://wooten.link/"),
       markLink.click(),
     ]);
+
+    // Restart Chromium with the same extension and profile, but a fresh
+    // worker and page. The pin list must come from persistent storage.
+    stalledResponse?.end();
+    await context.close();
+    context = await chromium.launchPersistentContext(path.join(temporary, "profile"), {
+      executablePath: process.env.BROWSER_EXECUTABLE || "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+      headless: true, args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+    });
+    context.setDefaultTimeout(10000);
+    context.setDefaultNavigationTimeout(10000);
+    const restartedWorker = context.serviceWorkers().find(isDashboardWorker)
+      || await context.waitForEvent("serviceworker", { predicate: isDashboardWorker, timeout: 10000 });
+    await restartedWorker.evaluate(() => { globalThis.repositoriesReleased = true; });
+    const restartedPage = await context.newPage();
+    await restartedPage.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "domcontentloaded" });
+    const restartedWidget = restartedPage.locator("#github-repositories-for-chatgpt");
+    await restartedWidget.locator(".ghrc-columns .ghrc-repository").waitFor();
+    await restartedWidget.locator(".ghrc-search input").click();
+    const restartedResults = restartedWidget.locator(".ghrc-search-results");
+    await restartedResults.getByRole("button", { name: "Unpin missing/gone", exact: true }).waitFor();
+    assert.deepEqual(await restartedResults.locator(".ghrc-repository-name").allTextContents(),
+      ["another/second", "external/other", "external/project", "missing/gone"]);
   } finally {
     stalledResponse?.end();
     clearTimeout(markupTimer);
