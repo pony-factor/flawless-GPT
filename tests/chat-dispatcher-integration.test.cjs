@@ -154,10 +154,15 @@ test('dashboard worker limit updates the slider, count, and worker cards', async
   const messages = [];
   let onChange;
   let state = { paused: true, workerLimit: 3, tasks: [{ status: 'pending' }], workers: [], events: [] };
+  let finishSave;
   try {
     window.chrome = { runtime: { id: 'test', sendMessage: async message => {
       messages.push(message);
-      if (message.type === 'ghrc-chat-dispatcher:preferences') { state = { ...state, workerLimit: message.workerLimit }; return { ok: true }; }
+      if (message.type === 'ghrc-chat-dispatcher:preferences') {
+        await new Promise(resolve => { finishSave = resolve; });
+        state = { ...state, workerLimit: message.workerLimit };
+        return { ok: true };
+      }
       if (message.type === 'ghrc-chat-dispatcher:state') return { ok: true, state };
       return { ok: true, sessions: [] };
     } }, storage: { onChanged: { addListener: listener => { onChange = listener; } } } };
@@ -171,10 +176,27 @@ test('dashboard worker limit updates the slider, count, and worker cards', async
     assert.equal(cards(), 3);
     slider.value = '5';
     slider.dispatchEvent(new window.Event('input'));
-    assert.equal(window.document.getElementById('worker-limit-value').textContent, '5');
-    slider.dispatchEvent(new window.Event('change'));
+    const output = window.document.getElementById('worker-limit-value');
+    assert.equal(output.textContent, '5');
+    // A worker or another session may trigger both an immediate render and an
+    // asynchronous session-list refresh before the slider's change event.
+    onChange({ chatDispatcherState: { newValue: state } }, 'local');
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(slider.value, '5');
+    assert.equal(output.textContent, '5');
+    slider.dispatchEvent(new window.Event('change'));
     assert.ok(messages.some(message => message.type === 'ghrc-chat-dispatcher:preferences' && message.workerLimit === 5));
+    assert.equal(slider.disabled, true, 'prevent overlapping preference writes');
+    assert.equal(window.document.getElementById('start').disabled, true, 'do not start with an unsaved worker limit');
+    onChange({ chatDispatcherState: { newValue: state } }, 'local');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(slider.value, '5');
+    assert.equal(output.textContent, '5');
+    finishSave();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(slider.disabled, false);
+    assert.equal(slider.value, '5');
+    assert.equal(count.textContent, '0 / 5');
     assert.equal(cards(), 5);
     state = { ...state, workerLimit: 2, paused: false, workers: Array.from({ length: 4 }, (_, i) => ({ slot: i + 1, tabId: i + 1, phase: 'running' })) };
     onChange({ chatDispatcherState: { newValue: state } }, 'local');
