@@ -11,6 +11,8 @@ let deleted = false;
 let sessionsRefresh;
 let sessionsDirty = false;
 let stateRevision = 0;
+let pendingWorkerLimit = null;
+let savingWorkerLimit = false;
 const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
 const notice = text => { $('notice').textContent = text; $('notice').hidden = !text; };
 function markDeleted() {
@@ -102,9 +104,12 @@ function render() {
   }
   $('repository').disabled = !state.paused;
   const limit = state.workerLimit || 10;
-  $('worker-limit').value = String(limit);
-  $('worker-limit-value').textContent = String(limit);
-  $('worker-limit').disabled = !state.paused || !connected;
+  // Storage and session refreshes must not overwrite an in-progress adjustment.
+  if (!state.paused && !savingWorkerLimit) pendingWorkerLimit = null;
+  const selectedLimit = pendingWorkerLimit ?? limit;
+  $('worker-limit').value = String(selectedLimit);
+  $('worker-limit-value').textContent = String(selectedLimit);
+  $('worker-limit').disabled = !state.paused || !connected || savingWorkerLimit;
   $('worker-limit-note').textContent = state.workers.length > limit
     ? `Draining to ${limit} workers on Start; existing assignments finish and detached tabs stay open.`
     : state.workers.length && state.workers.length < limit
@@ -117,7 +122,7 @@ function render() {
   $('manifest').disabled = !state.paused || !connected;
   $('checklist-text').disabled = !state.paused || !connected;
   $('import-checklist').disabled = !state.paused || !connected;
-  $('start').disabled = !connected || !state.paused || Boolean(state.windowIssue) || !state.tasks.length || state.workers.some(worker => worker.phase === 'opening' || !worker.tabId);
+  $('start').disabled = !connected || !state.paused || savingWorkerLimit || Boolean(state.windowIssue) || !state.tasks.length || state.workers.some(worker => worker.phase === 'opening' || !worker.tabId);
   $('pause').disabled = !connected || state.paused;
   $('reset').disabled = !connected || !state.paused || !state.workers.length;
   const mergedCount = state.tasks.filter(t => t.status === 'merged').length;
@@ -230,11 +235,21 @@ function initialize() {
   $('confirm-window').addEventListener('click', () => action({ type: 'confirm-window' }));
   $('pause').addEventListener('click', () => action({ type: 'pause' }));
   $('worker-limit').addEventListener('input', () => {
-    $('worker-limit-value').textContent = $('worker-limit').value;
+    pendingWorkerLimit = Number($('worker-limit').value);
+    $('worker-limit-value').textContent = String(pendingWorkerLimit);
   });
   $('worker-limit').addEventListener('change', async () => {
-    await action({ type: 'preferences', workerLimit: Number($('worker-limit').value) });
-    if (!deleted) render();
+    if (savingWorkerLimit || !state.paused) return;
+    pendingWorkerLimit = Number($('worker-limit').value);
+    savingWorkerLimit = true;
+    render();
+    try {
+      await action({ type: 'preferences', workerLimit: pendingWorkerLimit });
+    } finally {
+      pendingWorkerLimit = null;
+      savingWorkerLimit = false;
+      if (!deleted) render();
+    }
   });
   $('prefer-codex-pony').addEventListener('change', () => action({ type: 'preferences', preferCodexPony: $('prefer-codex-pony').checked }));
   $('replace-existing-drafts').addEventListener('change', () => action({ type: 'preferences', replaceExistingDrafts: $('replace-existing-drafts').checked }));
