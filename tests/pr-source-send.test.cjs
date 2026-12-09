@@ -34,3 +34,15 @@ test("use the exact Sweetiebot footer, web-only source and Starlight identity", 
   assert.throws(() => buildSuffix("https://chatgpt.com/c/123"));
   assert.throws(() => buildSuffix(share, "starlight-pony"));
 });
+
+test("request a sourced branch pony profile only after confirmed publication", () => {
+  const prompt = buildSuffix(share);
+  assert.match(prompt, /After GitHub confirms the PR was opened/);
+  assert.match(prompt, /return its URL first/);
+  assert.match(prompt, /actual PR head branch name/);
+  assert.match(prompt, /recognizable appearance, naming history, speaking status, and notable appearances/);
+  assert.match(prompt, /original artist or production attribution/);
+  assert.match(prompt, /never add the profile to its title, description, comments, or repository files/);
+  assert.match(prompt, /Do not delay publication for the profile/);
+  assert.ok(prompt.indexOf("After GitHub confirms") < prompt.indexOf("<details>"));
+});
