@@ -97,7 +97,9 @@
       if (reservation?.input) scheduleReservationCleanup();
     }, Math.max(1, reservation.expires - Date.now() + 1));
   }
-  function snapshot() {
+  // Observer wakes need only the same latest-turn stability sample as a full
+  // snapshot. Do not read historical replies, drafts, attachments, or queues.
+  function sampleStability() {
     compactExpiredReservation();
     const input = composer();
     const shared = globalThis.__ghrcMessageQueue?.getDispatcherLifecycle?.();
@@ -115,6 +117,11 @@
       signature = currentSignature;
       stableSince = Date.now();
     }
+    return { input, shared, transcript, assistant, user, turn, reply, active };
+  }
+
+  function snapshot() {
+    const { input, shared, transcript, assistant, user, turn, reply, active } = sampleStability();
     const workOnly = !user && Boolean(assistant?.getAttribute('data-content-search-unit-key')?.startsWith('fallback-turn-'));
     const fresh = isFreshURL(location.href) && !user && !assistant;
     const latestUserAnswered = Boolean(user && assistant && (user.compareDocumentPosition(assistant) & Node.DOCUMENT_POSITION_FOLLOWING));
@@ -347,7 +354,7 @@
       wakeTimer = setTimeout(() => {
         wakeTimer = undefined;
         if (!canWake()) return;
-        snapshot();
+        sampleStability();
         lastWakeAt = Date.now();
         try { chrome.runtime.sendMessage({ type: 'ghrc-chat-dispatcher:wake' }).catch(handleWakeError); }
         catch (error) { handleWakeError(error); }

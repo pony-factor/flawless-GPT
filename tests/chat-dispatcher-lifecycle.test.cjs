@@ -20,14 +20,55 @@ function fixture({ activate = true } = {}) {
   let nextTimer = 0;
   let now = 100000;
   const wakeTimes = [];
+  const queries = [];
+  let activity = false;
+  let reply = '';
+  let userText = 'Task: task-0001';
+  let transcriptPresent = false;
+  let historicalReads = 0;
+  let draftReads = 0;
+  const visibleNode = {
+    isConnected: true,
+    getClientRects: () => [{}],
+    matches: () => false,
+    getAttribute: () => null,
+    querySelectorAll: () => [],
+  };
+  const oldAssistant = { ...visibleNode, get innerText() { historicalReads++; return 'Earlier MERGE_CONFIRMED'; } };
+  const user = { ...visibleNode, get textContent() { return userText; }, compareDocumentPosition: () => 4 };
+  const assistant = {
+    ...visibleNode,
+    get innerText() { return reply; },
+    closest: () => assistant,
+    matches: selector => selector.includes('finished'),
+    querySelectorAll: selector => {
+      queries.push(selector);
+      return activity && selector.includes('in_progress') ? [visibleNode] : [];
+    },
+  };
+  const input = {
+    ...visibleNode,
+    get value() { draftReads++; return ''; },
+    closest: () => null,
+  };
+  const select = selector => {
+    queries.push(selector);
+    if (!transcriptPresent) return [];
+    if (selector.startsWith('#prompt-textarea')) return [input];
+    if (selector.startsWith('[data-message-author-role="assistant"]')) return [oldAssistant, assistant];
+    if (selector.startsWith('[data-message-author-role="user"]')) return [user];
+    return [];
+  };
   const sandbox = {
     Date: class extends Date { static now() { return now; } },
     location: { href: "https://chatgpt.com/" },
     document: {
       querySelector: () => null,
-      querySelectorAll: () => [],
+      querySelectorAll: select,
       documentElement: { hasAttribute: () => false },
     },
+    Node: { DOCUMENT_POSITION_FOLLOWING: 4 },
+    getComputedStyle: () => ({ visibility: 'visible' }),
     __ghrcExtensionContext: { active: () => true, onStop: callback => { stop = callback; } },
     chrome: { runtime: {
       id: "extension",
@@ -66,6 +107,16 @@ function fixture({ activate = true } = {}) {
     },
     wakeTimes,
     snapshot: () => sandbox.__ghrcChatDispatcherAdapter.snapshot(),
+    idle: snapshot => sandbox.__ghrcChatDispatcherAdapter.idle(snapshot),
+    showConversation(text = 'Done') { transcriptPresent = true; reply = text; sandbox.location.href = 'https://chatgpt.com/c/thread'; },
+    setReply(text) { reply = text; },
+    setUser(text) { userText = text; },
+    setActivity(active) { activity = active; },
+    setURL(url) { sandbox.location.href = url; },
+    setShared(shared) { sandbox.__ghrcMessageQueue = { getDispatcherLifecycle: () => shared }; },
+    queries,
+    get historicalReads() { return historicalReads; },
+    get draftReads() { return draftReads; },
     invalidate() { alive = false; },
     setSend(callback) { send = callback; },
     stop: () => stop(),
@@ -139,6 +190,116 @@ test("routine wakes are at least five seconds apart without losing the trailing 
   f.mutate();
   f.advance(1700);
   assert.equal(f.sends, 3);
+});
+
+test("wake samples never read historical assistant text, draft text, or queue items", () => {
+  const f = fixture();
+  f.showConversation();
+  f.queries.length = 0;
+  f.mutate();
+  f.fire();
+  assert.equal(f.sends, 1);
+  assert.equal(f.historicalReads, 0);
+  assert.equal(f.draftReads, 0);
+  assert.equal(f.queries.some(selector => selector.includes('ghrc-message-queue-item')), false);
+  const observed = f.snapshot();
+  assert.equal(f.historicalReads, 1, 'authoritative snapshot still reads historical merge proof');
+  assert.ok(f.draftReads > 0);
+  assert.match(observed.confirmationText, /Earlier MERGE_CONFIRMED/);
+  assert.equal(observed.reply, 'Done');
+});
+
+test("completion text changed at a wake must settle before dispatch", () => {
+  const f = fixture();
+  f.showConversation('Working');
+  f.snapshot();
+  f.advance(5000);
+  assert.equal(f.idle(f.snapshot()), true);
+  f.setReply('Finished');
+  f.mutate();
+  f.fire();
+  const observed = f.snapshot();
+  assert.equal(observed.stableSince, f.wakeTimes[0]);
+  assert.equal(f.idle(observed), false);
+  f.advance(1499);
+  assert.equal(f.idle(f.snapshot()), false);
+  f.advance(1);
+  assert.equal(f.idle(f.snapshot()), true);
+});
+
+test("active turn at wake resets stability even when its text has not changed", () => {
+  const f = fixture();
+  f.showConversation();
+  f.snapshot();
+  f.advance(5000);
+  f.setActivity(true);
+  f.mutate();
+  f.fire();
+  f.setActivity(false);
+  const observed = f.snapshot();
+  assert.equal(observed.active, false);
+  assert.equal(observed.stableSince, f.wakeTimes[0]);
+  assert.equal(f.idle(observed), false);
+  f.advance(1500);
+  assert.equal(f.idle(f.snapshot()), true);
+});
+
+test("shared response activity at wake resets stability even without DOM activity", () => {
+  const f = fixture();
+  f.showConversation();
+  const shared = { responseActive: false, stateReady: true, roleStateKnown: true, latestAssistantComplete: true, latestUserAnswered: true };
+  f.setShared(shared);
+  f.snapshot();
+  f.advance(5000);
+  shared.responseActive = true;
+  f.mutate();
+  f.fire();
+  shared.responseActive = false;
+  assert.equal(f.idle(f.snapshot()), false);
+  f.advance(1500);
+  assert.equal(f.idle(f.snapshot()), true);
+});
+
+test("unchanged idle turn retains its stability across repeated wakes", () => {
+  const f = fixture();
+  f.showConversation();
+  const original = f.snapshot().stableSince;
+  f.advance(5000);
+  for (let i = 0; i < 4; i++) {
+    f.mutate();
+    f.fire();
+    assert.equal(f.snapshot().stableSince, original);
+    assert.equal(f.idle(f.snapshot()), true);
+  }
+});
+
+test("wake detects user or route identity changes independently of reply text", () => {
+  const f = fixture();
+  f.showConversation();
+  f.snapshot();
+  f.advance(5000);
+  f.setUser('New user prompt');
+  f.mutate();
+  f.fire();
+  assert.equal(f.idle(f.snapshot()), false);
+  f.advance(5000);
+  assert.equal(f.idle(f.snapshot()), true);
+  f.setURL('https://chatgpt.com/c/new-thread');
+  f.mutate();
+  f.fire();
+  assert.equal(f.idle(f.snapshot()), false);
+});
+
+test("a full snapshot still blocks new activity after an unchanged wake", () => {
+  const f = fixture();
+  f.showConversation();
+  f.snapshot();
+  f.advance(5000);
+  f.mutate();
+  f.fire();
+  f.setActivity(true);
+  assert.equal(f.snapshot().active, true);
+  assert.equal(f.idle(f.snapshot()), false);
 });
 
 test("invalidation after scheduling cancels wake and stops observing", () => {
