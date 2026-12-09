@@ -131,7 +131,7 @@ function checklistManifest(value) {
 function scopedPrompt(task, repository, { preferCodexPony = false } = {}) {
   if (!REPOSITORY.test(repository)) throw Error('Use an owner/repository name.');
   return `Repository: https://github.com/${repository}\nTask: ${task.id}\n\n${task.prompt}\n\n`
-    + `Work only in ${repository}. Use a fresh isolated checkout and a short descriptive branch without slashes. `
+    + `Work only in ${repository}. Use a fresh isolated checkout. `
     + 'Read applicable AGENTS.md instructions. Preserve unrelated changes and user customizations. '
     + 'Implement this scoped task, add necessary CI coverage, and run required checks. '
     + 'This request authorizes committing and pushing this task, opening one focused PR, and squash-merging after completion and passing required checks. '
