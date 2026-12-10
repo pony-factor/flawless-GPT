@@ -47,6 +47,7 @@ async function openNativeSplit(value, sourceTabId, onLeft = false) {
 
 
 const spellcheckSplitKey = tabId => 'researchSpellcheckSplit:' + tabId;
+const spellcheckSourceKey = tabId => 'researchSpellcheckSource:' + tabId;
 // A normal ChatGPT homepage shares its draft with the source pane.
 const spellcheckSplitURL = 'https://chatgpt.com/?temporary-chat=true';
 
@@ -107,12 +108,39 @@ async function openResearchSpellcheckSplit(sourceTabId, onLeft = false) {
     await chrome.storage.session.remove(spellcheckSplitKey(destination.id));
     throw error;
   }
+  await chrome.storage.session.set({
+    [spellcheckSourceKey(source.id)]: destination.id,
+  });
   return { ok: true, split };
+}
+
+// A confirmed submission may only close the companion opened for this source.
+// Keep the source and any repurposed or moved companion tabs intact.
+async function closeResearchSpellcheck(sourceTabId) {
+  const key = spellcheckSourceKey(sourceTabId);
+  const childId = (await chrome.storage.session.get(key))[key];
+  if (!Number.isInteger(childId) || childId === sourceTabId) return { ok: true, closed: false };
+  const [source, child] = await Promise.all([
+    chrome.tabs.get(sourceTabId).catch(() => null),
+    chrome.tabs.get(childId).catch(() => null),
+  ]);
+  if (!source || !child || source.windowId !== child.windowId
+      || child.url !== spellcheckSplitURL
+      || (child.pendingUrl && child.pendingUrl !== spellcheckSplitURL)) {
+    await chrome.storage.session.remove(key);
+    return { ok: true, closed: false };
+  }
+  // A rejected removal leaves the temporary tab available for manual closure.
+  await chrome.tabs.remove(childId);
+  await chrome.storage.session.remove(key);
+  await chrome.storage.session.remove(spellcheckSplitKey(childId));
+  return { ok: true, closed: true };
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!["open-native-split-view", "watch-link-preview", "unwatch-link-preview",
     "open-research-spellcheck-split", "research-spellcheck-pending", "research-spellcheck-ready",
+    "research-spellcheck-submitted",
     "open-blocked-link-preview"].includes(message?.type)) return false;
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith("https://chatgpt.com/")
       || !Number.isInteger(sender.tab?.id)) {
@@ -133,6 +161,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (pending && !valid) await chrome.storage.session.remove(key);
       return { ok: true, pending: valid };
     })().then(sendResponse).catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (message.type === "research-spellcheck-submitted") {
+    if (sender.frameId !== 0) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const previous = nativeSplitRequests.get(tabId) || Promise.resolve();
+    const request = previous.catch(() => {}).then(() => closeResearchSpellcheck(tabId));
+    nativeSplitRequests.set(tabId, request);
+    request.then(sendResponse, () => sendResponse({ ok: false, closed: false }))
+      .finally(() => { if (nativeSplitRequests.get(tabId) === request) nativeSplitRequests.delete(tabId); });
     return true;
   }
   if (message.type === "open-research-spellcheck-split") {

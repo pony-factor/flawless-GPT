@@ -408,6 +408,9 @@
     const id = researchAttempt.id;
     researchAttempt = null;
     void quotaMessage({ type: 'deep-research-quota-spent', id });
+    // Close the telescope's temporary companion only after a new user turn
+    // confirms submission, not on the initial click or a spellcheck review.
+    if (cacheBridge) void chrome.runtime.sendMessage({ type: 'research-spellcheck-submitted' }).catch(() => {});
   }
 
   function watchResearchSend(event) {

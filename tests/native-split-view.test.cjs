@@ -7,6 +7,7 @@ function fixture({ supported = true, source = {}, partner = null, fail = false, 
   let listener;
   const navigation = {};
   const session = {};
+  const urls = new Map();
   const context = vm.createContext({ URL, Map, Promise, chrome: {
     windows: {
       getAll: async () => windows,
@@ -17,17 +18,19 @@ function fixture({ supported = true, source = {}, partner = null, fail = false, 
     webNavigation: { onBeforeNavigate: { addListener(fn) { navigation.before = fn; } }, onErrorOccurred: { addListener(fn) { navigation.error = fn; } } },
     runtime: { id: 'extension', onMessage: { addListener(fn) { listener = fn; } } },
     tabs: {
-      get: async id => ({ id, windowId: 1, index: 2, pinned: false, groupId: -1, splitViewId: -1, ...source }),
+      get: async id => ({ id, windowId: 1, index: 2, pinned: false, groupId: -1, splitViewId: -1, ...source,
+        ...(urls.has(id) ? { url: urls.get(id) } : {}) }),
       query: async () => partner ? [partner] : [],
       create: async props => { calls.push(['create', props]); return { id: 20 }; },
       createSplit: supported ? async ids => { calls.push(['split', Array.from(ids)]); if (fail) throw new Error('Unavailable'); } : undefined,
-      update: async (id, props) => { calls.push(['update', id, props]); },
+      update: async (id, props) => { calls.push(['update', id, props]); if (props.url) urls.set(id, props.url); },
+      remove: async id => { calls.push(['remove', id]); urls.delete(id); },
       sendMessage: async (id, message) => { calls.push(["message", id, message]); },
       group: async props => { calls.push(['group', props]); },
     },
   } });
   vm.runInContext(fs.readFileSync(require.resolve('../js/links/native-split-view.js'), 'utf8'), context);
-  return { context, calls, listener, navigation, session };
+  return { context, calls, listener, navigation, session, urls };
 }
 test('creates adjacent grouped tabs and splits them before activating GitHub', async () => {
   const f = fixture({ source: { groupId: 7 } });
@@ -188,4 +191,30 @@ test('research shortcut falls back to a regular tab without replacing an unrelat
     assert.equal(f.calls.at(-1)[1], 20);
     assert.equal(f.session['researchSpellcheckSplit:20'].sourceTabId, 10);
   }
+});
+
+test('confirmed research submission closes only the owned temporary companion, even after activation', async () => {
+  for (const supported of [true, false]) {
+    const f = fixture({ supported });
+    const send = (type, id, frameId = 0) => new Promise(resolve => f.listener(
+      { type }, { id: 'extension', url: 'https://chatgpt.com/', tab: { id }, frameId }, resolve));
+    await send('open-research-spellcheck-split', 10);
+    await send('research-spellcheck-ready', 20);
+    assert.equal((await send('research-spellcheck-submitted', 11)).closed, false);
+    assert.equal((await send('research-spellcheck-submitted', 10, 1)).ok, false);
+    assert.equal(f.calls.filter(call => call[0] === 'remove').length, 0);
+    assert.equal((await send('research-spellcheck-submitted', 10)).closed, true);
+    assert.deepEqual(f.calls.filter(call => call[0] === 'remove'), [['remove', 20]]);
+    assert.equal((await send('research-spellcheck-submitted', 10)).closed, false);
+  }
+});
+
+test('confirmed research submission preserves a repurposed companion', async () => {
+  const f = fixture();
+  const send = type => new Promise(resolve => f.listener(
+    { type }, { id: 'extension', url: 'https://chatgpt.com/', tab: { id: 10 }, frameId: 0 }, resolve));
+  await send('open-research-spellcheck-split');
+  f.urls.set(20, 'https://chatgpt.com/c/another-chat');
+  assert.equal((await send('research-spellcheck-submitted')).closed, false);
+  assert.equal(f.calls.filter(call => call[0] === 'remove').length, 0);
 });
