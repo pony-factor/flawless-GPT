@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const root = path.join(__dirname, '..');
+const coreScript = fs.readFileSync(path.join(root, 'js/dispatcher/core.js'), 'utf8');
+const dashboardScript = () => coreScript + '\n' + fs.readFileSync(path.join(root, 'js/dispatcher/dashboard.js'), 'utf8');
 
 test('dispatcher is registered after the existing GitHub and composer infrastructure', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
@@ -93,7 +95,7 @@ test('switching dispatcher sessions uses the current tab without changing extern
       } },
       storage: { onChanged: { addListener() {} } },
     };
-    window.eval(script);
+    window.eval(dashboardScript());
     await new Promise(resolve => setImmediate(resolve));
     const links = window.document.querySelectorAll('#session-list a');
     assert.equal(links.length, 1);
@@ -112,7 +114,7 @@ test('a new dispatcher loads its session URL before contacting the background wo
   const sessionId = '33333333-3333-4333-8333-333333333333';
   for (const href of [dashboardUrl, dashboardUrl + '?session=invalid']) {
     const navigations = [];
-    vm.runInNewContext(script, {
+    vm.runInNewContext(dashboardScript(), {
       URL,
       chrome: { runtime: { id: 'test', sendMessage: () => assert.fail('Message sent before navigation') } },
       crypto: { randomUUID: () => sessionId },
@@ -132,7 +134,7 @@ test('unconnected dashboard preview cannot dispatch tasks', () => {
     Object.defineProperty(dom.window.crypto, 'randomUUID', {
       configurable: true, value: () => '33333333-3333-4333-8333-333333333333',
     });
-    dom.window.eval(script);
+    dom.window.eval(dashboardScript());
     const notice = dom.window.document.getElementById('notice');
     assert.match(notice.textContent, /Open the dispatcher from Flawless/);
     assert.equal(dom.window.document.getElementById('repository').value, '');
@@ -166,7 +168,7 @@ test('dashboard worker limit updates the slider, count, and worker cards', async
       if (message.type === 'ghrc-chat-dispatcher:state') return { ok: true, state };
       return { ok: true, sessions: [] };
     } }, storage: { onChanged: { addListener: listener => { onChange = listener; } } } };
-    window.eval(script);
+    window.eval(dashboardScript());
     await new Promise(resolve => setImmediate(resolve));
     const slider = window.document.getElementById('worker-limit');
     const count = window.document.getElementById('active-count');
@@ -224,7 +226,7 @@ test('dashboard offers explicit window recovery only when the pin needs review',
       if (message.type === 'ghrc-chat-dispatcher:state') return { ok: true, state };
       return { ok: true, sessions: [] };
     } }, storage: { onChanged: { addListener: listener => { onChange = listener; } } } };
-    window.eval(script);
+    window.eval(dashboardScript());
     await new Promise(resolve => setImmediate(resolve));
     const recovery = window.document.getElementById('confirm-window');
     assert.equal(recovery.hidden, true);
@@ -252,7 +254,7 @@ test('the full dispatcher still appears only after the final verified merge', ()
       runtime: { id: 'test', sendMessage: () => new Promise(() => {}) },
       storage: { onChanged: { addListener: listener => { onChange = listener; } } },
     };
-    window.eval(script);
+    window.eval(dashboardScript());
     const success = window.document.getElementById('dispatch-success');
     const updateTasks = (...statuses) => onChange({ chatDispatcherState: { newValue: {
       paused: false, tasks: statuses.map(status => ({ status })), workers: [], events: [],
