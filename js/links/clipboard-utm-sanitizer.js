@@ -299,6 +299,43 @@
     return value;
   }
 
+  // A native user-message copy can wrap a bare URL in Markdown on every
+  // round trip. Only collapse redundant self-links, not authored named links.
+  function normalizeUserCopiedText(value) {
+    if (typeof value !== "string" || !value) return value;
+    const selfLink = /(?<![!\\])\[(https?:\/\/[^\s<>"'\x60\\[\]()]+)\]\\?\(\1\\?\)/g;
+    const nestedSelfLink = /(?<![!\\])\[\[(https?:\/\/[^\s<>"'\x60\\[\]()]+)\]\\\(\1\\\)\]\(\1\]\\\(\1\\\)\)/g;
+    let fence = null;
+    return value.split(/(?<=\n)/).map(line => {
+      const marker = line.match(/^[ \t]{0,3}(\x60{3,}|~{3,})/);
+      if (marker) {
+        if (!fence) fence = marker[1];
+        else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null;
+        return line;
+      }
+      if (fence || /^(?: {4}|\t)/.test(line)) return line;
+      return line.split(/(\x60+[^\r\n]*?\x60+|\x60+)/).map((part, index) =>
+        index % 2 ? part : part.replace(nestedSelfLink, "$1").replace(selfLink, "$1")
+      ).join("");
+    }).join("");
+  }
+
+  function normalizeUserCopiedHtml(value) {
+    if (typeof value !== "string" || !value || typeof DOMParser === "undefined") return value;
+    const parsed = new DOMParser().parseFromString(value, "text/html");
+    let changed = false;
+    for (const anchor of parsed.body.querySelectorAll("a[href]")) {
+      if (anchor.closest("pre, code, [app-mention-path], [data-prompt-link-href]")) continue;
+      const href = anchor.getAttribute("href");
+      const label = normalizeUserCopiedText(anchor.textContent);
+      if (!/^https?:\/\//i.test(href) || label !== href) continue;
+      anchor.replaceWith(parsed.createTextNode(label));
+      changed = true;
+    }
+    // Keep native rich clipboard metadata for named links and app mentions.
+    return changed ? parsed.body.innerHTML : value;
+  }
+
   function sanitizeCopiedText(value, options = {}, citations = []) {
     if (typeof value !== "string" || !value) return value;
     const settings = normalizedCopyOptions(options);
@@ -349,6 +386,8 @@
       stripCitationPreviewHtml,
       sanitizeCopiedText,
       sanitizeCopiedHtml,
+      normalizeUserCopiedText,
+      normalizeUserCopiedHtml,
       restoreCopiedCitations,
     };
     return;
@@ -491,6 +530,11 @@
         const format = type.toLowerCase();
         // Keep the native Markdown flavor when both formats are available.
         // Rich-text paste can split tables with block content in their cells.
+        if (copy.user) {
+          if (format === "text/plain") value = normalizeUserCopiedText(value);
+          if (format === "text/html") value = normalizeUserCopiedHtml(value);
+          return original.call(this, type, value);
+        }
         if (format === "text/plain") {
           value = sanitizeCopiedText(value, copyFormattingOptions(), copy.citations);
           if (!copy.writing && (copy.hasTable || /<table\b/i.test(this.getData("text/html")))) {
@@ -509,9 +553,13 @@
     copyingWritingBlock = false;
     copiedWritingMarkdown = null;
     const button = event.target?.closest?.('button, [role="button"], [data-d-component="pressable"]');
-    if (!button || !(button.matches('[data-testid="copy-turn-btn"]')
-        || /^(?:Copy|Copy response)$/i.test(button.getAttribute("aria-label") || button.textContent.trim()))) return;
-    if (button.closest("pre")) return;
+    if (!button || button.closest("pre")) return;
+    const label = button.getAttribute("aria-label") || button.textContent.trim();
+    if (/^Copy message$/i.test(label)) {
+      responseCopy = { user: true };
+      return;
+    }
+    if (!(button.matches('[data-testid="copy-turn-btn"]') || /^(?:Copy|Copy response)$/i.test(label))) return;
     const writingBlock = button.closest("[data-oai-writing-block-surface]");
     copyingWritingBlock = Boolean(writingBlock);
     const editor = writingBlock?.querySelector('[contenteditable="true"]');
@@ -583,8 +631,10 @@
 
   if (clipboardPrototype) {
     patchMethod(clipboardPrototype, "writeText", (original) => function writeText(text) {
-      const citations = responseCopy?.citations;
+      const copy = responseCopy;
+      const citations = copy?.citations;
       responseCopy = null;
+      if (copy?.user) return original.call(this, normalizeUserCopiedText(String(text)));
       const writing = copyingWritingBlock;
       copyingWritingBlock = false;
       const value = sanitizeCopiedText(copiedWritingMarkdown ?? writingMarkdown(String(text), writing), copyFormattingOptions(), citations);
@@ -619,12 +669,14 @@
               const blob = item.getType(type);
               if (type === "text/plain") {
                 data[type] = blob.then(async (value) => new Blob(
-                  [sanitizeCopiedText(writingMarkdown(await value.text(), writing), options, citations)],
+                  [copy?.user ? normalizeUserCopiedText(await value.text())
+                    : sanitizeCopiedText(writingMarkdown(await value.text(), writing), options, citations)],
                   { type: value.type || type },
                 ));
               } else if (type === "text/html") {
                 data[type] = blob.then(async (value) => new Blob(
-                  [sanitizeCopiedHtml(await value.text(), options, citations)],
+                  [copy?.user ? normalizeUserCopiedHtml(await value.text())
+                    : sanitizeCopiedHtml(await value.text(), options, citations)],
                   { type: value.type || type },
                 ));
               } else {

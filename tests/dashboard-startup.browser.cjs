@@ -7,7 +7,7 @@ const os = require("node:os");
 const http = require("node:http");
 const { chromium } = require("playwright");
 
-test("cached dashboard controls and highlights mount before the host page finishes loading", async () => {
+test("cached dashboard controls and highlights mount before the host page finishes loading", { timeout: 120000 }, async (t) => {
   const root = path.resolve(__dirname, "..");
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "dashboard-startup-"));
   const extension = path.join(temporary, "extension");
@@ -68,10 +68,18 @@ test("cached dashboard controls and highlights mount before the host page finish
       }
     });
   `);
-  let stalledResponse;
-  let markupTimer;
+  const stalledResponses = new Set();
+  const markupTimers = new Set();
+  const releaseStalledResponses = () => {
+    for (const response of stalledResponses) response.end();
+    stalledResponses.clear();
+  };
   const server = http.createServer((request, response) => {
-    if (request.url === "/slow.png") { stalledResponse = response; return; }
+    if (request.url === "/slow.png") {
+      stalledResponses.add(response);
+      response.once("close", () => stalledResponses.delete(response));
+      return;
+    }
     response.writeHead(200, { "content-type": "text/html" });
     response.write(`<style>body{margin:0}.group\\/home-composer-layout{display:flex;flex-direction:column;min-height:100vh;justify-content:center}</style>
       <header>ChatGPT</header><main><div class="group/home-composer-layout"><div class="home-composer-anchor">Welcome</div>
@@ -91,9 +99,25 @@ test("cached dashboard controls and highlights mount before the host page finish
         }
         requestAnimationFrame(sample);
       </script>`);
-    markupTimer = setTimeout(() => response.end('<form><div id="prompt-textarea" contenteditable="true"></div><button type="button">Send</button></form></div><img src="/slow.png"></main>'), 300);
+    const timer = setTimeout(() => {
+      markupTimers.delete(timer);
+      response.end('<form><div id="prompt-textarea" contenteditable="true"></div><button type="button">Send</button></form></div><img src="/slow.png"></main>');
+    }, 300);
+    markupTimers.add(timer);
+    response.once("close", () => {
+      clearTimeout(timer);
+      markupTimers.delete(timer);
+    });
   });
   let context;
+  // An aborted test must release pending HTTP requests even if a browser call hangs.
+  const abort = () => {
+    for (const timer of markupTimers) clearTimeout(timer);
+    releaseStalledResponses();
+    server.closeAllConnections();
+    void context?.close().catch(() => {});
+  };
+  t.signal.addEventListener("abort", abort, { once: true });
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     context = await chromium.launchPersistentContext(path.join(temporary, "profile"), {
@@ -381,7 +405,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     await repoSearch.press("Escape");
 
     // A page reload must not discard the saved external pins.
-    stalledResponse?.end();
+    releaseStalledResponses();
     await page.reload({ waitUntil: "domcontentloaded" });
     await widget.locator(".ghrc-columns .ghrc-repository").waitFor();
     await repoSearch.click();
@@ -399,7 +423,7 @@ test("cached dashboard controls and highlights mount before the host page finish
 
     // Restart Chromium with the same extension and profile, but a fresh
     // worker and page. The pin list must come from persistent storage.
-    stalledResponse?.end();
+    releaseStalledResponses();
     await context.close();
     context = await chromium.launchPersistentContext(path.join(temporary, "profile"), {
       executablePath: process.env.BROWSER_EXECUTABLE || "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
@@ -420,10 +444,18 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.deepEqual(await restartedResults.locator(".ghrc-repository-name").allTextContents(),
       ["another/second", "external/other", "external/project", "missing/gone"]);
   } finally {
-    stalledResponse?.end();
-    clearTimeout(markupTimer);
-    await context?.close();
-    await new Promise(resolve => server.close(resolve));
-    fs.rmSync(temporary, { recursive: true, force: true });
+    releaseStalledResponses();
+    t.signal.removeEventListener("abort", abort);
+    for (const timer of markupTimers) clearTimeout(timer);
+    // Close the listener and destroy any remaining active sockets before
+    // waiting for Chromium; a deliberately stalled response must not hang CI.
+    const serverClosed = new Promise(resolve => server.close(resolve));
+    server.closeAllConnections();
+    try {
+      await context?.close();
+    } finally {
+      await serverClosed;
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
   }
 });

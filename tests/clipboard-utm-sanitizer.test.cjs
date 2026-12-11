@@ -396,3 +396,68 @@ test('removes the middle dot between a copied link and a restored citation card'
   assert.equal(sanitizeCopiedText('[One](https://example.com/one) · [Two](https://example.com/two)'),
     '[One](https://example.com/one) · [Two](https://example.com/two)');
 });
+
+test('own-message copy collapses redundant URL wrappers without altering authored formatting', () => {
+  const { normalizeUserCopiedText } = require(sourcePath);
+  const url = 'https://github.com/pony-factor/sweetiebot-SCM/pull/924';
+  const self = '[' + url + '](' + url + ')';
+  const nested = '[[' + url + ']\\(' + url + '\\)](' + url + ']\\(' + url + '\\))';
+  const named = '[PR](' + url + ')';
+  const app = '[Spellcheck](app://plugin_example)';
+  const expected = '**fix** “this” ' + url + ' ' + named + ' ' + app;
+  assert.equal(normalizeUserCopiedText(expected.replace(url, self)), expected);
+  assert.equal(normalizeUserCopiedText(expected.replace(url, nested)), expected);
+  let prompt = expected;
+  for (let cycle = 0; cycle < 5; cycle++) {
+    prompt = normalizeUserCopiedText(prompt.replace(url, self));
+    assert.equal(prompt, expected);
+  }
+  const code = '\x60' + self + '\x60\n\x60\x60\x60md\n' + self + '\n\x60\x60\x60\n    ' + self;
+  assert.equal(normalizeUserCopiedText(code), code);
+  assert.equal(normalizeUserCopiedText('![' + url + '](' + url + ')'), '![' + url + '](' + url + ')');
+  assert.equal(normalizeUserCopiedText('[' + url + '](https://example.org)'), '[' + url + '](https://example.org)');
+});
+
+test('Copy message uses the own-message clipboard path for plain and rich copies', async () => {
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM('<button aria-label="Copy message">Copy</button><button aria-label="Copy response">Copy</button>');
+  const writes = [];
+  class Clipboard {
+    writeText(text) { writes.push(text); return Promise.resolve(); }
+    write(items) { writes.push(items); return Promise.resolve(); }
+  }
+  class ClipboardItem {
+    constructor(data) { this.data = data; this.types = Object.keys(data); }
+    getType(type) { return Promise.resolve(this.data[type]); }
+  }
+  const clipboard = new Clipboard();
+  const context = {
+    navigator: { clipboard }, Clipboard, ClipboardItem, Blob, URL,
+    document: dom.window.document, window: dom.window, DOMParser: dom.window.DOMParser,
+  };
+  try {
+    vm.runInNewContext(source, context);
+    const own = dom.window.document.querySelector('[aria-label="Copy message"]');
+    const assistant = dom.window.document.querySelector('[aria-label="Copy response"]');
+    const url = 'https://github.com/pony-factor/sweetiebot-SCM/pull/924';
+    const text = '**fix** [' + url + '](' + url + ')';
+    own.click();
+    await clipboard.writeText(text);
+    assert.equal(writes[0], '**fix** ' + url);
+    const html = '<p><a href="' + url + '">' + url + '</a> <a href="' + url + '">PR</a> <a href="app://plugin_example" app-mention-path="app://plugin_example">Spellcheck</a></p>';
+    own.click();
+    await clipboard.write([new ClipboardItem({
+      'text/plain': new Blob([text], { type: 'text/plain' }),
+      'text/html': new Blob([html], { type: 'text/html' }),
+    })]);
+    const item = writes[1][0];
+    assert.equal(await (await item.getType('text/plain')).text(), '**fix** ' + url);
+    assert.equal(await (await item.getType('text/html')).text(),
+      '<p>' + url + ' <a href="' + url + '">PR</a> <a href="app://plugin_example" app-mention-path="app://plugin_example">Spellcheck</a></p>');
+    assistant.click();
+    await clipboard.writeText('**response** [' + url + '](' + url + ')');
+    assert.equal(writes[2], 'response [' + url + '](' + url + ')');
+  } finally {
+    dom.window.close();
+  }
+});
