@@ -63,7 +63,7 @@ test("cached dashboard controls and highlights mount before the host page finish
       }
       else {
         if (message.type === "open-wooten-link") globalThis.wootenSearchUrl = message.url;
-        if (message.type === "open-chat-dispatcher") globalThis.openedDispatcher = true;
+        if (message.type === "open-chat-dispatcher") globalThis.openedDispatcher = message.sameTab === true;
         reply({ok:true});
       }
     });
@@ -181,7 +181,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     const bulkMerge = page.locator(".ghrc-chat-dispatcher");
     assert.equal(await bulkMerge.count(), 1, "bulk merge stays enabled for existing users");
     assert.equal(await bulkMerge.getAttribute("aria-label"), "Bulk merge");
-    assert.equal(await bulkMerge.getAttribute("title"), "Open Chat Dispatcher in a new tab");
+    assert.equal(await bulkMerge.getAttribute("title"), "Open Chat Dispatcher in this tab");
     const dispatcherArt = bulkMerge.locator("img.ghrc-dispatcher-art");
     assert.equal(await dispatcherArt.count(), 1);
     assert.equal(await dispatcherArt.getAttribute("alt"), "");
@@ -222,7 +222,7 @@ test("cached dashboard controls and highlights mount before the host page finish
       if (openedDispatcher) break;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    assert.equal(openedDispatcher, true, "bulk merge requested the Chat Dispatcher");
+    assert.equal(openedDispatcher, true, "bulk merge requested the Chat Dispatcher in the current tab");
     await worker.evaluate(() => chrome.storage.local.set({ showBulkMergeButton: false }));
     await bulkMerge.waitFor({ state: "detached" });
     assert.equal(await bulkMerge.count(), 0, "hiding the shortcut does not remove the dashboard");

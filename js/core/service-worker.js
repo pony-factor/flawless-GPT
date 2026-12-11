@@ -609,7 +609,20 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message?.type === "open-chat-dispatcher") {
-    chrome.tabs.create({ url: chrome.runtime.getURL("chat-dispatcher.html") })
+    (async () => {
+      const url = chrome.runtime.getURL("chat-dispatcher.html");
+      if (message.sameTab !== true) {
+        await chrome.tabs.create({ url });
+        return;
+      }
+      let source;
+      try { source = new URL(_sender?.url); } catch { /* Invalid sender. */ }
+      if (source?.origin !== "https://chatgpt.com" || _sender?.frameId !== 0
+          || !Number.isInteger(_sender?.tab?.id) || _sender.tab.id < 0) {
+        throw new Error("Bulk merge must originate from a ChatGPT tab");
+      }
+      await chrome.tabs.update(_sender.tab.id, { url });
+    })()
       .then(() => sendResponse({ ok: true }))
       .catch(() => sendResponse({ ok: false, error: "Could not open Chat Dispatcher." }));
     return true;

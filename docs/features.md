@@ -75,7 +75,7 @@ The dashboard appears on the ChatGPT new-chat page. Configure public GitHub acco
 | Highlights | Add an HTTP(S) webpage under Dashboard → Highlights. Edit its display title, refresh its preview, reorder it, or remove it. Preview cards use fetched metadata and available artwork, falling back when a site cannot supply a preview. |
 | Dashboard colors | Under Personalization in Full settings (Dashboard in the popup), customize light/dark accents and links to repositories, owners, pinned issues, and search overrides. Enter a six-digit HEX value or use the color picker; restore defaults individually or together. |
 | YouTube / Wooten link search | The Dashboard settings expose separate launcher switches. YouTube search is enabled by default; WootenLink reference search is optional. These are distinct from repository search. |
-| Bulk merge | The sorting-icon button in the dashboard header opens Chat Dispatcher in a new tab. Disable **Show Bulk merge button** to hide only the shortcut. See the [dispatcher guide](chat-dispatcher.md) for the actual task and merge workflow. |
+| Bulk merge | The pony artwork button in the dashboard header opens Chat Dispatcher in the current tab. Disable **Show Bulk merge button** to hide only the shortcut. See the [dispatcher guide](chat-dispatcher.md) for the actual task and merge workflow. |
 
 Highlights fetch remote content to construct previews. HTTPS is included in the extension's host permissions; HTTP may need an additional site permission. A missing preview does not imply that a website is unavailable in a normal browser tab. Private repository visibility depends on the configured GitHub credentials.
 

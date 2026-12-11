@@ -589,7 +589,7 @@
       dispatcher.type = "button";
       dispatcher.className = "ghrc-chat-dispatcher";
       dispatcher.setAttribute("aria-label", "Bulk merge");
-      dispatcher.title = "Open Chat Dispatcher in a new tab";
+      dispatcher.title = "Open Chat Dispatcher in this tab";
 
       const icon = document.createElement("img");
       icon.className = "ghrc-dispatcher-art";
@@ -600,7 +600,7 @@
       dispatcher.addEventListener("click", () => {
         if (!context.active()) return;
         try {
-          chrome.runtime.sendMessage({ type: "open-chat-dispatcher" }, () => {
+          chrome.runtime.sendMessage({ type: "open-chat-dispatcher", sameTab: true }, () => {
             void chrome.runtime.lastError;
           });
         } catch (error) {
