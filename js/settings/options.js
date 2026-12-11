@@ -67,6 +67,7 @@ const showYoutubeSearchInput = document.getElementById("show-youtube-search");
 const pinnedRepositoryList = document.getElementById("pinned-repositories");
 const pinnedRepositoryTemplate = document.getElementById("pinned-repository-template");
 const hideDictationButtonInput = document.getElementById("hide-dictation-button");
+const hideAttachmentButtonInput = document.getElementById("hide-attachment-button");
 const preserveScrollPositionOnSendInput = document.getElementById("preserve-scroll-position-on-send");
 const ludicrousModeInput = document.getElementById("ludicrous-mode");
 const messageQueueMaxHeightPercentInput = document.getElementById("message-queue-max-height-percent");
@@ -453,6 +454,7 @@ async function loadSettings() {
     showYoutubeSearch: true,
     pinnedRepositories: [],
     hideDictationButton: false,
+    hideAttachmentButton: false,
     preserveScrollPositionOnSend: false,
     ludicrousMode: false,
     messageQueueMaxHeightPercent: DEFAULT_MESSAGE_QUEUE_MAX_HEIGHT_PERCENT,
@@ -533,6 +535,7 @@ async function loadSettings() {
   showWootenLinkSearchInput.checked = Boolean(settings.showWootenLinkSearch);
   showYoutubeSearchInput.checked = settings.showYoutubeSearch !== false;
   hideDictationButtonInput.checked = Boolean(settings.hideDictationButton);
+  hideAttachmentButtonInput.checked = settings.hideAttachmentButton === true;
   preserveScrollPositionOnSendInput.checked = Boolean(settings.preserveScrollPositionOnSend);
   ludicrousModeInput.checked = settings.ludicrousMode === true;
   messageQueueMaxHeightPercentInput.value = normalizedMessageQueueMaxHeightPercent(settings.messageQueueMaxHeightPercent);
@@ -670,6 +673,7 @@ async function saveSettings() {
       showYoutubeSearch: showYoutubeSearchInput.checked,
       pinnedRepositories: pinnedRepositoriesFromList(),
       hideDictationButton: hideDictationButtonInput.checked,
+      hideAttachmentButton: hideAttachmentButtonInput.checked,
       preserveScrollPositionOnSend: preserveScrollPositionOnSendInput.checked,
       ludicrousMode: ludicrousModeInput.checked,
       messageQueueMaxHeightPercent: normalizedMessageQueueMaxHeightPercent(messageQueueMaxHeightPercentInput.value),

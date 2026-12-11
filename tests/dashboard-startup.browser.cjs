@@ -178,6 +178,35 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.equal(state.styled, "flex");
     assert.ok(state.imageHeight > 0 && state.imageHeight < 50);
     assert.equal(state.launcher, true);
+    // The real manifest and shared storage listener must hide only the native
+    // plus trigger, including when ChatGPT replaces it after hydration.
+    await page.evaluate(() => {
+      const fixture = document.createElement("div");
+      fixture.id = "attachment-visibility-fixture";
+      fixture.innerHTML = '<button type="button" data-testid="composer-plus-btn">+</button><input type="file"><button type="button" aria-label="Remove attachment">Remove</button>';
+      document.querySelector("form").append(fixture);
+    });
+    const fixture = page.locator("#attachment-visibility-fixture");
+    const plus = fixture.locator("button").first();
+    const upload = fixture.locator('input[type="file"]');
+    const remove = fixture.getByRole("button", { name: "Remove attachment" });
+    await plus.waitFor({ state: "visible" });
+    await worker.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: true }));
+    await plus.waitFor({ state: "hidden" });
+    assert.equal(await plus.count(), 1);
+    assert.equal(await upload.isEnabled(), true);
+    assert.equal(await upload.isVisible(), true);
+    assert.equal(await remove.isVisible(), true);
+    await plus.evaluate(button => {
+      const replacement = button.cloneNode(true);
+      replacement.removeAttribute("data-testid");
+      replacement.setAttribute("data-composer-navigation-target", "add-context");
+      button.replaceWith(replacement);
+    });
+    await plus.waitFor({ state: "hidden" });
+    await worker.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: false }));
+    await plus.waitFor({ state: "visible" });
+    await fixture.evaluate(element => element.remove());
     const bulkMerge = page.locator(".ghrc-chat-dispatcher");
     assert.equal(await bulkMerge.count(), 1, "bulk merge stays enabled for existing users");
     assert.equal(await bulkMerge.getAttribute("aria-label"), "Bulk merge");
