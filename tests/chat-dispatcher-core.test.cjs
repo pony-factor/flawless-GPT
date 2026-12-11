@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, checklistManifest, scopedPrompt, mergeReminder, mergeRetryDue, recordMergeReminder, resetMergeRetry, canAssign } = require('../js/dispatcher/core.js');
+const { validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, checklistManifest, scopedPrompt, mergeReminder, MERGE_ISSUES, parseMergeIssues, mergeRetryDue, recordMergeReminder, resetMergeRetry, canAssign } = require('../js/dispatcher/core.js');
 
 const sha = 'a'.repeat(40);
 const snapshot = () => ({ url: 'https://chatgpt.com/c/thread-1', known: true, composerReady: true, active: false,
@@ -61,6 +61,37 @@ test('initial and recovery prompts require safe connector fallback and resume ex
     assert.match(prompt, /Recheck remote state before repeating a write/);
     assert.match(prompt, /never bypass required checks/);
   }
+});
+
+test('merge outcome protocol scopes exact status lines to outstanding tasks and repository', () => {
+  const prefix = 'MERGE_BLOCKED task-0059 https://github.com/example/project ';
+  const reply = [
+    prefix + 'network | DNS failed',
+    prefix + 'duplicate-unverified | Existing implementation has no verified PR',
+    'MERGE_BLOCKED task-0060 https://github.com/example/project ci-pending | checks running',
+    prefix + 'unknown | ignored',
+    'MERGE_BLOCKED task-0059 https://github.com/other/repo not-needed | wrong repository',
+    'MERGE_BLOCKED other-task https://github.com/example/project not-needed | wrong task',
+    'Quoted ' + prefix + 'not-needed | ignored',
+    prefix + 'not-needed | ' + 'x'.repeat(501),
+  ].join('\n');
+  assert.deepEqual(parseMergeIssues(reply, 'example/project', ['task-0059', 'task-0060']), [
+    { taskId: 'task-0059', code: 'duplicate-unverified', detail: 'Existing implementation has no verified PR' },
+    { taskId: 'task-0060', code: 'ci-pending', detail: 'checks running' },
+  ]);
+  assert.equal(MERGE_ISSUES['duplicate-open'].review, false);
+  assert.equal(MERGE_ISSUES['duplicate-unverified'].review, true);
+  assert.equal(MERGE_ISSUES['not-needed'].review, true);
+  assert.equal(MERGE_ISSUES['attribution'].review, true);
+  for (const prompt of [scopedPrompt({ id: 'task-0059', prompt: 'Work' }, 'example/project'),
+    mergeReminder({ taskId: 'task-0059', mergeIssue: { code: 'ci-pending' } }, 'example/project')]) {
+    assert.match(prompt, /existing merged PR satisfies this exact task/);
+    assert.match(prompt, /do not open an empty or duplicate PR/);
+    assert.match(prompt, /MERGE_BLOCKED <task-id> https:\/\/github\.com\/example\/project/);
+    assert.match(prompt, /duplicate-unverified, not-needed/);
+  }
+  assert.match(mergeReminder({ taskId: 'task-0059', mergeIssue: { code: 'ci-pending' } }, 'example/project'),
+    /Previous outcome: CI pending/);
 });
 
 test('merge retry deadlines back off, cap, migrate legacy reminders, and reset', () => {

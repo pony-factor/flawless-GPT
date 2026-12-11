@@ -44,6 +44,14 @@ An idle chat without verified confirmation receives a follow-up asking it to fin
 
 Both initial and recovery prompts instruct workers to inspect existing remote state, use authorized GitHub connector operations when local DNS or clone access fails, try authorized alternate access to the approved branch-name catalog, and preserve existing PRs while checks are pending. Persistent failures are reported in the conversation; no new task is opened to work around an unverified merge.
 
+## Merge outcome states
+
+Workers report an exact scoped status line when a merge remains unfinished: `MERGE_BLOCKED <task-id> https://github.com/<owner>/<repo> <reason-code> | <explanation>`. Only the latest stable reply and outstanding task IDs in the assigned repository are accepted. Pending or failed CI, conflicts, network errors, rate limits, and equivalent open PRs continue with automatic backoff and their specific reason in the worker card.
+
+An unverified duplicate, a proposed no-op (`not-needed`), authorization or attribution problems, and unresolved capability blockers pause only the affected slot in merge review. The dashboard displays the task and reason. **Retry existing task** authorizes one continuation, still subject to the normal idle, draft, pause, and submission guards. A new verified merge proof is accepted even while reviewing. Other workers continue independently.
+
+A duplicate task whose existing merged PR is verified needs no new PR: the usual `MERGE_CONFIRMED` line releases it. An unsupported duplicate claim or a recommendation not to implement does not become a merge or automatically skip the task. Never create empty commits or invent proof merely to advance the queue.
+
 ## Browser window destination
 
 The first Start pins new workers to the dashboard's browser window. Expanding the pool or rotating chats opens inactive tabs in that same window, even when a different window is focused or the dashboard is opened elsewhere. Existing pools without a pin use the earliest surviving worker whose conversation identity matches; adopted pools use the first selected worker's window. Existing tabs are not moved. If the window closes or the browser session changes, dispatch pauses rather than opening tabs in an unrelated window. Open the dashboard in the intended window and select **Use this window for new workers**, then resume. Existing assignments and uncertain reservations remain intact; interrupted tab creation still requires review.

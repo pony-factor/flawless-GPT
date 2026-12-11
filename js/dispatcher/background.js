@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const { POOL_SIZE, MIN_WORKERS, MAX_WORKERS, validWorkerLimit, workerLimit, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, REPOSITORY, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, scopedPrompt, mergeReminder, mergeRetryDue, recordMergeReminder, resetMergeRetry, canAssign, shouldRotate } = globalThis.__ghrcDispatcherCore;
+const { POOL_SIZE, MIN_WORKERS, MAX_WORKERS, validWorkerLimit, workerLimit, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, REPOSITORY, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, scopedPrompt, mergeReminder, MERGE_ISSUES, parseMergeIssues, sameMergeIssue, mergeRetryDue, recordMergeReminder, resetMergeRetry, canAssign, shouldRotate } = globalThis.__ghrcDispatcherCore;
 
 const temporaryChat = url => /^https:\/\/chatgpt\.com\/(?:g\/g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?\/)?c\/local-chatgpt(?:%3a|:)[A-Za-z0-9-]+(?:[?#].*)?$/i.test(url || '');
 const workerHome = state => state.projectUrl || HOME;
@@ -224,7 +224,7 @@ function cleanupDeletedSessions() {
 function pruneWorkerBookkeeping(state) {
   for (const worker of state.workers) {
     delete worker.lastSeen; // Legacy observation timestamps are never used.
-    if (!worker.reservation && ['ready', 'running', 'awaiting-merge', 'merged'].includes(worker.phase)) {
+    if (!worker.reservation && ['ready', 'running', 'awaiting-merge', 'merge-review', 'merged'].includes(worker.phase)) {
       delete worker.dispatchNonce;
     }
   }
@@ -406,6 +406,7 @@ async function sendToWorker(state, worker, task, prompt) {
     delete worker.merge;
   } else {
     recordMergeReminder(worker);
+    delete worker.mergeReviewOverride;
   }
   worker.phase = sent.pendingIdentity ? 'identifying' : 'running';
   worker.error = '';
@@ -638,13 +639,35 @@ async function tick(id = 'legacy') {
             return;
           }
           if (!merged) {
+            const outstanding = worker.pendingTaskIds.filter(id => !worker.verifiedTaskIds.includes(id));
+            // Only the latest stable reply can report a blocker. Historical
+            // merge proofs are still verified first, even during review.
+            const issues = parseMergeIssues(observed.reply, state.repository, outstanding);
+            const review = issues.find(issue => MERGE_ISSUES[issue.code].review
+              && !sameMergeIssue(issue, worker.mergeReviewOverride));
+            const issue = review || issues[0];
+            if (!sameMergeIssue(issue, worker.mergeIssue)) {
+              if (issue) {
+                worker.mergeIssue = issue;
+                log(state, `Slot ${worker.slot}: ${issue.taskId} — ${MERGE_ISSUES[issue.code].label}: ${issue.detail}`);
+              } else delete worker.mergeIssue;
+            }
+            if (!issues.some(candidate => sameMergeIssue(candidate, worker.mergeReviewOverride))) {
+              delete worker.mergeReviewOverride;
+            }
+            if (review) {
+              worker.phase = 'merge-review';
+              worker.activity = MERGE_ISSUES[review.code].label;
+              await save(state);
+              continue;
+            }
             worker.phase = 'awaiting-merge';
             if (!draftBlocksDispatch(state, observed)) {
               if (mergeRetryDue(worker)) {
                 await sendToWorker(state, worker, null, mergeReminder(worker, state.repository));
               } else {
-                worker.activity = 'Awaiting GitHub-verified merge confirmation; retry after '
-                  + new Date(worker.mergeRetryAt).toLocaleTimeString();
+                worker.activity = (issue ? MERGE_ISSUES[issue.code].label : 'Awaiting GitHub-verified merge confirmation')
+                  + '; retry after ' + new Date(worker.mergeRetryAt).toLocaleTimeString();
               }
             }
             await save(state);
@@ -840,6 +863,23 @@ async function command(message, id = 'legacy') {
     await save(state);
     return { ok: true };
   }
+  if (message.type === 'retry-merge-review') {
+    const worker = state.workers.find(w => w.slot === message.slot);
+    if (!worker || worker.phase !== 'merge-review' || !worker.mergeIssue
+      || worker.reservation || worker.rotation
+      || !sameMergeIssue(worker.mergeIssue, message.issue)) {
+      throw Error('The merge review changed. Refresh the slot before retrying.');
+    }
+    // Authorize one new continuation, not a completion or a replay of a
+    // potentially successful send. The usual snapshot guards still apply.
+    worker.mergeReviewOverride = { ...worker.mergeIssue };
+    worker.phase = 'awaiting-merge';
+    worker.mergeRetryAt = 0;
+    worker.activity = 'Merge retry requested';
+    log(state, `Slot ${worker.slot}: operator requested a retry for ${worker.mergeIssue.taskId}.`);
+    await save(state);
+    return { ok: true };
+  }
   if (message.type === 'review') {
     if (!state.paused) throw Error('Pause before resolving an uncertain slot.');
     const worker = state.workers.find(w => w.slot === message.slot);
@@ -972,7 +1012,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   locked(id, () => command(message, id)).then(result => {
     respond(result);
-    if (message.type === 'start') scheduleTick(id);
+    if (message.type === 'start' || message.type === 'retry-merge-review') scheduleTick(id);
   }, error => respond({ ok: false, error: error.message }));
   return true;
 });
