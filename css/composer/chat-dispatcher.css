@@ -19,6 +19,8 @@ header{gap:20px;padding-bottom:22px;border-bottom:1px solid #40344f;margin-botto
 .dispatcher-sessions,.toolbar,.checklist-import,.worker,.lower>div,.lower>aside,.dispatch-preferences{background:#211b2d;border:1px solid #3d334a;border-radius:14px}
 .dispatcher-sessions{gap:12px 20px}
 .destination{flex:1;min-width:180px;overflow-wrap:anywhere}
+.destination:has(#worker-window-status){display:flex;flex-direction:column;align-items:flex-start;gap:8px;line-height:1.5}
+#confirm-window{max-width:100%;white-space:normal;text-align:left}
 .destination a,.worker a,.session-list a,.lower a{color:#d6b7ff;text-underline-offset:3px}
 .destination a:hover,.worker a:hover,.session-list a:hover,.lower a:hover{text-decoration:underline}
 input,button,.file-button,.new-dispatcher,.checklist-import textarea{background:#2d253b;border-color:#544464;color:#f2edf8}
