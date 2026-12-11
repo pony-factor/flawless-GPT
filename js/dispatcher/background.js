@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const { POOL_SIZE, MIN_WORKERS, MAX_WORKERS, validWorkerLimit, workerLimit, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, REPOSITORY, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, scopedPrompt, mergeReminder, canAssign, shouldRotate } = globalThis.__ghrcDispatcherCore;
+const { POOL_SIZE, MIN_WORKERS, MAX_WORKERS, validWorkerLimit, workerLimit, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, REPOSITORY, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, scopedPrompt, mergeReminder, MERGE_ISSUES, parseMergeIssues, sameMergeIssue, mergeRetryDue, recordMergeReminder, resetMergeRetry, canAssign, shouldRotate } = globalThis.__ghrcDispatcherCore;
 
 const temporaryChat = url => /^https:\/\/chatgpt\.com\/(?:g\/g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?\/)?c\/local-chatgpt(?:%3a|:)[A-Za-z0-9-]+(?:[?#].*)?$/i.test(url || '');
 const workerHome = state => state.projectUrl || HOME;
@@ -224,7 +224,7 @@ function cleanupDeletedSessions() {
 function pruneWorkerBookkeeping(state) {
   for (const worker of state.workers) {
     delete worker.lastSeen; // Legacy observation timestamps are never used.
-    if (!worker.reservation && ['ready', 'running', 'awaiting-merge', 'merged'].includes(worker.phase)) {
+    if (!worker.reservation && ['ready', 'running', 'awaiting-merge', 'merge-review', 'merged'].includes(worker.phase)) {
       delete worker.dispatchNonce;
     }
   }
@@ -400,12 +400,13 @@ async function sendToWorker(state, worker, task, prompt) {
     task.status = 'running';
     markTasks(state);
     worker.taskId = task.id;
-    worker.reminderSent = false;
+    resetMergeRetry(worker);
     worker.pendingTaskIds = [task.id];
     worker.verifiedTaskIds = [];
     delete worker.merge;
   } else {
-    worker.reminderSent = true;
+    recordMergeReminder(worker);
+    delete worker.mergeReviewOverride;
   }
   worker.phase = sent.pendingIdentity ? 'identifying' : 'running';
   worker.error = '';
@@ -466,6 +467,7 @@ async function finishRotation(state, worker) {
     fresh: true, phase: 'ready', taskId: null, reminderSent: false,
     pendingTaskIds: [], verifiedTaskIds: [], activity: 'Fresh chat ready', error: '',
   });
+  resetMergeRetry(worker);
   delete worker.rotation;
   delete worker.reservation;
   delete worker.dispatchNonce;
@@ -554,6 +556,7 @@ async function tick(id = 'legacy') {
             for (const proof of parseConfirmations(proofSnapshot.confirmationText || proofSnapshot.reply, state.repository, worker.reservation.taskId)) {
               if (!verifiedMerge(proof, await verify(proof))) continue;
               worker.taskId = worker.reservation.taskId; worker.pendingTaskIds = [worker.taskId]; worker.verifiedTaskIds = [];
+              resetMergeRetry(worker);
               worker.url = proofSnapshot.url; worker.fresh = false; worker.phase = 'running'; worker.error = '';
               const task = state.tasks.find(task => task.id === worker.taskId);
               if (task) { task.status = 'running'; task.chatUrl = worker.url; markTasks(state); }
@@ -630,17 +633,42 @@ async function tick(id = 'legacy') {
             }
           }
           const merged = worker.pendingTaskIds.every(id => worker.verifiedTaskIds.includes(id));
-          if (merged) worker.phase = 'merged';
+          if (merged) { worker.phase = 'merged'; resetMergeRetry(worker); }
           if (!draining(state) && sessionComplete(state)) {
             await save(state);
             return;
           }
           if (!merged) {
+            const outstanding = worker.pendingTaskIds.filter(id => !worker.verifiedTaskIds.includes(id));
+            // Only the latest stable reply can report a blocker. Historical
+            // merge proofs are still verified first, even during review.
+            const issues = parseMergeIssues(observed.reply, state.repository, outstanding);
+            const review = issues.find(issue => MERGE_ISSUES[issue.code].review
+              && !sameMergeIssue(issue, worker.mergeReviewOverride));
+            const issue = review || issues[0];
+            if (!sameMergeIssue(issue, worker.mergeIssue)) {
+              if (issue) {
+                worker.mergeIssue = issue;
+                log(state, `Slot ${worker.slot}: ${issue.taskId} — ${MERGE_ISSUES[issue.code].label}: ${issue.detail}`);
+              } else delete worker.mergeIssue;
+            }
+            if (!issues.some(candidate => sameMergeIssue(candidate, worker.mergeReviewOverride))) {
+              delete worker.mergeReviewOverride;
+            }
+            if (review) {
+              worker.phase = 'merge-review';
+              worker.activity = MERGE_ISSUES[review.code].label;
+              await save(state);
+              continue;
+            }
             worker.phase = 'awaiting-merge';
-            if (!draftBlocksDispatch(state, observed) && !worker.reminderSent) {
-              await sendToWorker(state, worker, null, mergeReminder(worker, state.repository));
-            } else if (worker.reminderSent && !draftBlocksDispatch(state, observed)) {
-              worker.activity = 'Awaiting a matching GitHub-verified merge confirmation';
+            if (!draftBlocksDispatch(state, observed)) {
+              if (mergeRetryDue(worker)) {
+                await sendToWorker(state, worker, null, mergeReminder(worker, state.repository));
+              } else {
+                worker.activity = (issue ? MERGE_ISSUES[issue.code].label : 'Awaiting GitHub-verified merge confirmation')
+                  + '; retry after ' + new Date(worker.mergeRetryAt).toLocaleTimeString();
+              }
             }
             await save(state);
             continue;
@@ -835,6 +863,23 @@ async function command(message, id = 'legacy') {
     await save(state);
     return { ok: true };
   }
+  if (message.type === 'retry-merge-review') {
+    const worker = state.workers.find(w => w.slot === message.slot);
+    if (!worker || worker.phase !== 'merge-review' || !worker.mergeIssue
+      || worker.reservation || worker.rotation
+      || !sameMergeIssue(worker.mergeIssue, message.issue)) {
+      throw Error('The merge review changed. Refresh the slot before retrying.');
+    }
+    // Authorize one new continuation, not a completion or a replay of a
+    // potentially successful send. The usual snapshot guards still apply.
+    worker.mergeReviewOverride = { ...worker.mergeIssue };
+    worker.phase = 'awaiting-merge';
+    worker.mergeRetryAt = 0;
+    worker.activity = 'Merge retry requested';
+    log(state, `Slot ${worker.slot}: operator requested a retry for ${worker.mergeIssue.taskId}.`);
+    await save(state);
+    return { ok: true };
+  }
   if (message.type === 'review') {
     if (!state.paused) throw Error('Pause before resolving an uncertain slot.');
     const worker = state.workers.find(w => w.slot === message.slot);
@@ -857,8 +902,8 @@ async function command(message, id = 'legacy') {
         if (!matchesConversation(reviewed.url, worker.url) || tab.url !== reviewed.url) throw Error('Review could not confirm the new conversation identity.');
         worker.url = reviewed.url; worker.fresh = false;
       }
-      if (candidate) { candidate.status = 'running'; markTasks(state); worker.taskId = candidate.id; worker.pendingTaskIds = [candidate.id]; worker.verifiedTaskIds = []; delete worker.merge; }
-      else worker.reminderSent = true;
+      if (candidate) { candidate.status = 'running'; markTasks(state); worker.taskId = candidate.id; worker.pendingTaskIds = [candidate.id]; worker.verifiedTaskIds = []; resetMergeRetry(worker); delete worker.merge; }
+      else recordMergeReminder(worker);
       worker.phase = 'running';
     } else if (message.decision === 'not-sent') {
       if (candidate) { candidate.status = 'pending'; markTasks(state); }
@@ -967,7 +1012,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   locked(id, () => command(message, id)).then(result => {
     respond(result);
-    if (message.type === 'start') scheduleTick(id);
+    if (message.type === 'start' || message.type === 'retry-merge-review') scheduleTick(id);
   }, error => respond({ ok: false, error: error.message }));
   return true;
 });

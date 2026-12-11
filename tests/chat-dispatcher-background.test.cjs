@@ -484,12 +484,126 @@ test('content scripts cannot import tasks or start the dispatcher', async t => {
   assert.equal(h.state().tasks.length, 2);
 });
 
-test('merge follow-up is sent at most once and never advances new work itself', async t => {
+test('unfinished merge follow-ups resume the same task after persisted backoff', async t => {
   const h = await harness(t); await h.module.tick();
+  assert.equal(h.state().workers[0].mergeRetryCount, 1);
+  assert.ok(h.state().workers[0].mergeRetryAt > Date.now());
   h.snapshots[0].active = false;
+  h.snapshots[0].reply = 'DNS failed; PR is still open.';
+  await h.module.tick();
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 1);
+  h.state().workers[0].mergeRetryAt = Date.now() - 1;
+  await h.module.tick();
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 2);
+  assert.equal(h.state().workers[0].mergeRetryCount, 2);
+  assert.ok(h.state().workers[0].mergeRetryAt >= Date.now() + 119000);
+  assert.equal(h.state().tasks[1].status, 'pending');
+  assert.equal(h.state().workers[0].taskId, 'task-0059');
+  assert.match(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:prepare').at(-1).prompt,
+    /Finish your existing.*task-0059/);
+
+  // GitHub proof is checked even during backoff; it immediately releases
+  // the next task and clears the old retry state.
+  h.snapshots[0].active = false;
+  h.snapshots[0].reply = `MERGE_CONFIRMED task-0059 https://github.com/example/project/pull/27 ${sha}`;
+  await h.module.tick();
+  assert.equal(h.state().tasks[0].status, 'merged');
+  assert.equal(h.state().tasks[1].status, 'running');
+  assert.equal(h.state().workers[0].mergeRetryCount, undefined);
+  assert.equal(h.state().workers[0].mergeRetryAt, undefined);
+});
+
+test('legacy exhausted reminder recovers automatically without replaying an uncertain send', async t => {
+  const h = await harness(t, { phase: 'awaiting-merge' });
+  h.state().workers[0].reminderSent = true;
+  await h.module.tick();
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 1);
+  h.snapshots[0].active = false;
+  Object.assign(h.state().workers[0], {
+    phase: 'review', mergeRetryAt: Date.now() - 1,
+    reservation: { kind: 'follow-up', taskId: 'task-0059', nonce: 'uncertain' },
+  });
   await h.module.tick();
   assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 1);
   assert.equal(h.state().tasks[1].status, 'pending');
+});
+
+test('elapsed retry deadlines do not override a busy chat, protected draft, or pause', async t => {
+  const h = await harness(t, { busy: true, phase: 'awaiting-merge' });
+  Object.assign(h.state().workers[0], { reminderSent: true, mergeRetryCount: 1, mergeRetryAt: 0 });
+  await h.module.tick();
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 0);
+  Object.assign(h.snapshots[0], { active: false, draftPresent: true });
+  await h.module.tick();
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 0);
+  h.snapshots[0].draftPresent = false;
+  h.state().paused = true;
+  await h.module.tick();
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 0);
+});
+
+test('unverified duplicate and no-op outcomes stop automatic retries without counting a merge', async t => {
+  for (const code of ['duplicate-unverified', 'not-needed', 'permission', 'attribution', 'unsupported']) {
+    const h = await harness(t);
+    h.snapshots[0].reply = `MERGE_BLOCKED task-0059 https://github.com/example/project ${code} | Needs review`;
+    await h.module.tick();
+    assert.equal(h.state().workers[0].phase, 'merge-review');
+    assert.equal(h.state().workers[0].mergeIssue.code, code);
+    assert.equal(h.state().tasks[0].status, 'running');
+    assert.equal(h.state().tasks[1].status, 'pending');
+    await h.module.tick();
+    assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 0);
+  }
+});
+
+test('an operator can retry an exact merge review without approving a merge or bypassing a draft', async t => {
+  const h = await harness(t);
+  h.snapshots[0].reply = 'MERGE_BLOCKED task-0059 https://github.com/example/project not-needed | No useful change';
+  await h.module.tick();
+  const issue = h.state().workers[0].mergeIssue;
+  await assert.rejects(h.module.command({ type: 'retry-merge-review', slot: 1,
+    issue: { ...issue, detail: 'stale' } }), /review changed/);
+  await h.module.command({ type: 'retry-merge-review', slot: 1, issue });
+  h.snapshots[0].draftPresent = true;
+  await h.module.tick();
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 0);
+  h.snapshots[0].draftPresent = false;
+  await h.module.tick();
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 1);
+  assert.equal(h.state().tasks[0].status, 'running');
+  assert.equal(h.state().tasks[1].status, 'pending');
+  h.snapshots[0].active = false;
+  await h.module.tick();
+  assert.equal(h.state().workers[0].phase, 'merge-review');
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 1);
+});
+
+test('reviewed duplicate advances only through independently verified existing merge proof', async t => {
+  const h = await harness(t);
+  h.snapshots[0].reply = 'MERGE_BLOCKED task-0059 https://github.com/example/project duplicate-unverified | No PR found';
+  await h.module.tick();
+  assert.equal(h.state().workers[0].phase, 'merge-review');
+  h.snapshots[0].reply = `MERGE_CONFIRMED task-0059 https://github.com/example/project/pull/27 ${sha}`;
+  await h.module.tick();
+  assert.equal(h.state().tasks[0].status, 'merged');
+  assert.equal(h.state().tasks[1].status, 'running');
+  assert.equal(h.state().workers[0].mergeIssue, undefined);
+});
+
+test('retryable outcomes use backoff and historical blocker text cannot stop a new response', async t => {
+  const h = await harness(t);
+  h.snapshots[0].reply = 'MERGE_BLOCKED task-0059 https://github.com/example/project duplicate-open | Existing PR pending';
+  await h.module.tick();
+  assert.equal(h.state().workers[0].mergeIssue.code, 'duplicate-open');
+  assert.equal(h.state().workers[0].mergeRetryCount, 1);
+  assert.match(h.calls.find(c => c.type === 'ghrc-chat-dispatcher:prepare').prompt, /Previous outcome: Equivalent PR still open/);
+  h.snapshots[0].active = false;
+  h.snapshots[0].confirmationText = 'MERGE_BLOCKED task-0059 https://github.com/example/project not-needed | Old reply';
+  h.snapshots[0].reply = 'Checks are still running.';
+  await h.module.tick();
+  assert.equal(h.state().workers[0].phase, 'awaiting-merge');
+  assert.equal(h.state().workers[0].mergeIssue, undefined);
+  assert.equal(h.calls.filter(c => c.type === 'ghrc-chat-dispatcher:commit').length, 1);
 });
 
 test('an earlier unverified task in an adopted chat also blocks advancement', async t => {

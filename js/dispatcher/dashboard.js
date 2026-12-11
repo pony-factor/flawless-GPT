@@ -1,4 +1,5 @@
 const connected = Boolean(globalThis.chrome?.runtime?.id);
+const { MERGE_ISSUES } = globalThis.__ghrcDispatcherCore;
 const $ = id => document.getElementById(id);
 const pageUrl = new URL(location.href);
 const suppliedId = pageUrl.searchParams.get('session');
@@ -130,7 +131,7 @@ function render() {
   $('dispatch-success').hidden = mergedCount === 0 || mergedCount !== state.tasks.length;
   $('active-count').textContent = `${state.workers.length} / ${limit}`;
   $('pending-count').textContent = state.tasks.filter(t => t.status === 'pending').length;
-  $('review-count').textContent = state.workers.filter(w => ['review', 'dispatching'].includes(w.phase) || w.error).length;
+  $('review-count').textContent = state.workers.filter(w => ['review', 'dispatching', 'merge-review'].includes(w.phase) || w.error).length;
   $('workers').replaceChildren();
   const workers = [...state.workers];
   const usedSlots = new Set(workers.map(worker => worker.slot));
@@ -150,6 +151,19 @@ function render() {
     }
     if (worker?.merge) {
       const link = el('a', `Merged PR #${worker.merge.number} ↗`); link.href = worker.merge.url; link.target = '_blank'; link.rel = 'noopener'; card.append(link);
+    }
+    if (worker?.mergeIssue && Object.hasOwn(MERGE_ISSUES, worker.mergeIssue.code)) {
+      const issue = worker.mergeIssue;
+      const label = MERGE_ISSUES[issue.code].label;
+      card.append(el('p', `${issue.taskId}: ${label} — ${issue.detail}`, 'error'));
+      if (worker.phase === 'merge-review') {
+        const controls = el('div', undefined, 'review-actions');
+        const retry = el('button', 'Retry existing task');
+        retry.disabled = !connected;
+        retry.addEventListener('click', () => action({ type: 'retry-merge-review', slot: worker.slot, issue }));
+        controls.append(retry);
+        card.append(controls);
+      }
     }
     if (worker?.error) card.append(el('p', worker.error, 'error'));
     if (worker && ['review', 'dispatching'].includes(worker.phase)) {

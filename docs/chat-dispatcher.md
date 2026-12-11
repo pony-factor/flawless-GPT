@@ -40,7 +40,17 @@ Bulk-merge task prompts and merge follow-ups tell ChatGPT to keep routine CI pol
 
 The optional **Prefer Codex Pony** setting asks implementation chats to use their configured Codex Pony/Kefania publishing tool. It cannot change a chat's GitHub credentials or guarantee the author identity. If that tool is unavailable, the prompt permits the authorized GitHub workflow and asks the chat to report the identity it used.
 
-An idle chat without confirmation receives at most one follow-up asking it to finish its existing task. It receives no new checklist task until its merges are verified. This follow-up goes through the same interruption checks as a normal task.
+An idle chat without verified confirmation receives a follow-up asking it to finish its existing task. If it remains unfinished, the dispatcher retries in the same conversation after persisted exponential backoff: one minute, two minutes, four minutes, and so on, capped at 30 minutes between sends. Existing one-shot reminders become eligible again after upgrading. The fallback alarm checks for elapsed deadlines even without new chat activity. The dispatcher verifies merge proofs on every eligible idle observation, including during backoff, and clears retry state when a task completes or a new assignment begins. No new checklist task is assigned until all outstanding merges are verified. Retries respect Pause, protected drafts, busy chats, and uncertain submission reservations; an unconfirmed send is never automatically replayed.
+
+Both initial and recovery prompts instruct workers to inspect existing remote state, use authorized GitHub connector operations when local DNS or clone access fails, try authorized alternate access to the approved branch-name catalog, and preserve existing PRs while checks are pending. Persistent failures are reported in the conversation; no new task is opened to work around an unverified merge.
+
+## Merge outcome states
+
+Workers report an exact scoped status line when a merge remains unfinished: `MERGE_BLOCKED <task-id> https://github.com/<owner>/<repo> <reason-code> | <explanation>`. Only the latest stable reply and outstanding task IDs in the assigned repository are accepted. Pending or failed CI, conflicts, network errors, rate limits, and equivalent open PRs continue with automatic backoff and their specific reason in the worker card.
+
+An unverified duplicate, a proposed no-op (`not-needed`), authorization or attribution problems, and unresolved capability blockers pause only the affected slot in merge review. The dashboard displays the task and reason. **Retry existing task** authorizes one continuation, still subject to the normal idle, draft, pause, and submission guards. A new verified merge proof is accepted even while reviewing. Other workers continue independently.
+
+A duplicate task whose existing merged PR is verified needs no new PR: the usual `MERGE_CONFIRMED` line releases it. An unsupported duplicate claim or a recommendation not to implement does not become a merge or automatically skip the task. Never create empty commits or invent proof merely to advance the queue.
 
 ## Browser window destination
 
