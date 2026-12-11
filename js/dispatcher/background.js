@@ -1,6 +1,6 @@
 (() => {
 "use strict";
-const { POOL_SIZE, MIN_WORKERS, MAX_WORKERS, validWorkerLimit, workerLimit, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, REPOSITORY, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, scopedPrompt, mergeReminder, canAssign, shouldRotate } = globalThis.__ghrcDispatcherCore;
+const { POOL_SIZE, MIN_WORKERS, MAX_WORKERS, validWorkerLimit, workerLimit, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, REPOSITORY, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, scopedPrompt, mergeReminder, mergeRetryDue, recordMergeReminder, resetMergeRetry, canAssign, shouldRotate } = globalThis.__ghrcDispatcherCore;
 
 const temporaryChat = url => /^https:\/\/chatgpt\.com\/(?:g\/g-p-[a-f0-9]{32}(?:-[A-Za-z0-9-]+)?\/)?c\/local-chatgpt(?:%3a|:)[A-Za-z0-9-]+(?:[?#].*)?$/i.test(url || '');
 const workerHome = state => state.projectUrl || HOME;
@@ -400,12 +400,12 @@ async function sendToWorker(state, worker, task, prompt) {
     task.status = 'running';
     markTasks(state);
     worker.taskId = task.id;
-    worker.reminderSent = false;
+    resetMergeRetry(worker);
     worker.pendingTaskIds = [task.id];
     worker.verifiedTaskIds = [];
     delete worker.merge;
   } else {
-    worker.reminderSent = true;
+    recordMergeReminder(worker);
   }
   worker.phase = sent.pendingIdentity ? 'identifying' : 'running';
   worker.error = '';
@@ -466,6 +466,7 @@ async function finishRotation(state, worker) {
     fresh: true, phase: 'ready', taskId: null, reminderSent: false,
     pendingTaskIds: [], verifiedTaskIds: [], activity: 'Fresh chat ready', error: '',
   });
+  resetMergeRetry(worker);
   delete worker.rotation;
   delete worker.reservation;
   delete worker.dispatchNonce;
@@ -554,6 +555,7 @@ async function tick(id = 'legacy') {
             for (const proof of parseConfirmations(proofSnapshot.confirmationText || proofSnapshot.reply, state.repository, worker.reservation.taskId)) {
               if (!verifiedMerge(proof, await verify(proof))) continue;
               worker.taskId = worker.reservation.taskId; worker.pendingTaskIds = [worker.taskId]; worker.verifiedTaskIds = [];
+              resetMergeRetry(worker);
               worker.url = proofSnapshot.url; worker.fresh = false; worker.phase = 'running'; worker.error = '';
               const task = state.tasks.find(task => task.id === worker.taskId);
               if (task) { task.status = 'running'; task.chatUrl = worker.url; markTasks(state); }
@@ -630,17 +632,20 @@ async function tick(id = 'legacy') {
             }
           }
           const merged = worker.pendingTaskIds.every(id => worker.verifiedTaskIds.includes(id));
-          if (merged) worker.phase = 'merged';
+          if (merged) { worker.phase = 'merged'; resetMergeRetry(worker); }
           if (!draining(state) && sessionComplete(state)) {
             await save(state);
             return;
           }
           if (!merged) {
             worker.phase = 'awaiting-merge';
-            if (!draftBlocksDispatch(state, observed) && !worker.reminderSent) {
-              await sendToWorker(state, worker, null, mergeReminder(worker, state.repository));
-            } else if (worker.reminderSent && !draftBlocksDispatch(state, observed)) {
-              worker.activity = 'Awaiting a matching GitHub-verified merge confirmation';
+            if (!draftBlocksDispatch(state, observed)) {
+              if (mergeRetryDue(worker)) {
+                await sendToWorker(state, worker, null, mergeReminder(worker, state.repository));
+              } else {
+                worker.activity = 'Awaiting GitHub-verified merge confirmation; retry after '
+                  + new Date(worker.mergeRetryAt).toLocaleTimeString();
+              }
             }
             await save(state);
             continue;
@@ -857,8 +862,8 @@ async function command(message, id = 'legacy') {
         if (!matchesConversation(reviewed.url, worker.url) || tab.url !== reviewed.url) throw Error('Review could not confirm the new conversation identity.');
         worker.url = reviewed.url; worker.fresh = false;
       }
-      if (candidate) { candidate.status = 'running'; markTasks(state); worker.taskId = candidate.id; worker.pendingTaskIds = [candidate.id]; worker.verifiedTaskIds = []; delete worker.merge; }
-      else worker.reminderSent = true;
+      if (candidate) { candidate.status = 'running'; markTasks(state); worker.taskId = candidate.id; worker.pendingTaskIds = [candidate.id]; worker.verifiedTaskIds = []; resetMergeRetry(worker); delete worker.merge; }
+      else recordMergeReminder(worker);
       worker.phase = 'running';
     } else if (message.decision === 'not-sent') {
       if (candidate) { candidate.status = 'pending'; markTasks(state); }

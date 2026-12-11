@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, checklistManifest, scopedPrompt, mergeReminder, canAssign } = require('../js/dispatcher/core.js');
+const { validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, checklistManifest, scopedPrompt, mergeReminder, mergeRetryDue, recordMergeReminder, resetMergeRetry, canAssign } = require('../js/dispatcher/core.js');
 
 const sha = 'a'.repeat(40);
 const snapshot = () => ({ url: 'https://chatgpt.com/c/thread-1', known: true, composerReady: true, active: false,
@@ -48,6 +48,36 @@ test('bulk merge prompts use branch attribution and Sweetiebot squash attributio
     assert.match(prompt, /Supply both explicitly and bind the merge to the checked PR head/);
     assert.match(prompt, /verify the Git author, exact headline, full body, and deduplicated trailers against the prepared result before emitting MERGE_CONFIRMED/);
   }
+});
+
+test('initial and recovery prompts require safe connector fallback and resume existing PRs', () => {
+  const task = { id: 'task-0059', prompt: 'Preserve integrity.' };
+  for (const prompt of [scopedPrompt(task, 'example/project'), mergeReminder({ taskId: task.id }, 'example/project')]) {
+    assert.match(prompt, /Resume the existing task, branch, and PR/);
+    assert.match(prompt, /local clone, DNS lookup/);
+    assert.match(prompt, /authorized GitHub connector/);
+    assert.match(prompt, /authorized web or Vercel connector/);
+    assert.match(prompt, /never guess a name/);
+    assert.match(prompt, /Recheck remote state before repeating a write/);
+    assert.match(prompt, /never bypass required checks/);
+  }
+});
+
+test('merge retry deadlines back off, cap, migrate legacy reminders, and reset', () => {
+  const worker = { reminderSent: true };
+  assert.equal(mergeRetryDue(worker, 1000), true);
+  resetMergeRetry(worker);
+  let now = 1000;
+  for (const delay of [60000, 120000, 240000, 480000, 960000, 1800000, 1800000]) {
+    assert.equal(mergeRetryDue(worker, now), true);
+    recordMergeReminder(worker, now);
+    assert.equal(worker.mergeRetryAt, now + delay);
+    assert.equal(mergeRetryDue(worker, now + delay - 1), false);
+    now += delay;
+  }
+  resetMergeRetry(worker);
+  assert.deepEqual(worker, { reminderSent: false });
+  assert.equal(mergeRetryDue(worker, now), true);
 });
 
 test('unknown, active, incomplete, queued, stale, and unsettled chats cannot send', () => {

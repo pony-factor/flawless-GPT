@@ -46,6 +46,33 @@ const GIT_COMMIT_POLICY = [
   'For a squash you perform, read the resulting GitHub commit and verify the Git author, exact headline, full body, and deduplicated trailers against the prepared result before emitting MERGE_CONFIRMED. If the merge landed with different attribution or formatting, report the discrepancy and actual SHA without retrying or rewriting history.',
 ].join('\n');
 
+const RECOVERY_POLICY = [
+  'Resume the existing task, branch, and PR; inspect GitHub for current state before any repeated write. Do not restart completed implementation or create a duplicate PR.',
+  'If a local clone, DNS lookup, terminal network request, or dependency installation fails, do not treat that alone as a terminal blocker. Use the available authorized GitHub connector to read the pinned base tree and applicable instructions, create an isolated branch, commit verified changes, and inspect PR checks. If the approved branch-name catalog cannot be fetched locally, try an authorized web or Vercel connector for the same catalog; never guess a name or bypass repository instructions.',
+  'For transient service failures, retry safely using available alternative tools. Recheck remote state before repeating a write with an uncertain outcome. If CI is pending, preserve the existing PR and resume checking it on the next dispatcher follow-up; never bypass required checks or attribution verification. Do not claim background work or fabricate a merge.',
+  'If still blocked after exhausting safe alternatives, report the exact failing operation, error, existing PR or branch, and remaining work. The dispatcher will revisit unfinished tasks with backoff; continue from the verified remote state.',
+].join(' ');
+
+const MERGE_RETRY_BASE_MS = 60_000;
+const MERGE_RETRY_MAX_MS = 30 * 60_000;
+function mergeRetryDue(worker, now = Date.now()) {
+  // A legacy one-shot reminder has no deadline and is eligible immediately.
+  return !Number.isFinite(worker.mergeRetryAt) || now >= worker.mergeRetryAt;
+}
+function recordMergeReminder(worker, now = Date.now()) {
+  const previous = Number.isSafeInteger(worker.mergeRetryCount) && worker.mergeRetryCount >= 0
+    ? worker.mergeRetryCount : worker.reminderSent ? 1 : 0;
+  worker.mergeRetryCount = Math.min(previous + 1, 32);
+  worker.mergeRetryAt = now + Math.min(MERGE_RETRY_MAX_MS,
+    MERGE_RETRY_BASE_MS * 2 ** (worker.mergeRetryCount - 1));
+  worker.reminderSent = true;
+}
+function resetMergeRetry(worker) {
+  worker.reminderSent = false;
+  delete worker.mergeRetryAt;
+  delete worker.mergeRetryCount;
+}
+
 function chatURL(value) {
   const url = String(value || '').startsWith('chatgpt.com/') ? `https://${value}` : String(value || '');
   return CHAT_URL.test(url) ? url : null;
@@ -136,6 +163,7 @@ function scopedPrompt(task, repository, { preferCodexPony = false } = {}) {
     + 'Implement this scoped task, add necessary CI coverage, and run required checks. '
     + 'This request authorizes committing and pushing this task, opening one focused PR, and squash-merging after completion and passing required checks. '
     + 'Use an emoji imperative PR title and explain what changed and why in the PR description. Do not access secret-bearing files.\n\n'
+    + RECOVERY_POLICY + '\n\n'
     + GIT_COMMIT_POLICY + '\n\n'
     + GITHUB_COMMENT_POLICY + ' '
     + (preferCodexPony ? 'If the configured Codex Pony/Kefania publishing tool is available in this chat, use it to create the PR as Codex Pony. Otherwise use the available authorized GitHub workflow and report which identity created the PR. Never read or copy credentials to change identities. ' : '')
@@ -150,6 +178,7 @@ function mergeReminder(worker, repository) {
   return `Finish your existing ${repository} task ${worker.taskId} before taking another checklist item. `
     + `Also finish and confirm any earlier tasks assigned to this same chat that remain unverified: ${outstanding.join(', ')}. `
     + 'Complete the implementation, resolve PR conflicts safely, pass required checks, and squash-merge the PR.\n\n'
+    + RECOVERY_POLICY + '\n\n'
     + GIT_COMMIT_POLICY + '\n\n'
     + GITHUB_COMMENT_POLICY + ' '
     + 'Confirm GitHub actually reports merged=true. Do not create a duplicate PR. '
@@ -167,7 +196,7 @@ function shouldRotate(tasks, worker) {
     task.status === 'merged' && task.chatUrl === worker.url).length >= JOBS_PER_CHAT;
 }
 
-const api = { SETTLE_MS, POOL_SIZE, MIN_WORKERS, MAX_WORKERS, validWorkerLimit, workerLimit, JOBS_PER_CHAT, REPOSITORY, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, checklistManifest, scopedPrompt, mergeReminder, canAssign, shouldRotate };
+const api = { SETTLE_MS, POOL_SIZE, MIN_WORKERS, MAX_WORKERS, validWorkerLimit, workerLimit, JOBS_PER_CHAT, REPOSITORY, CHAT_URL, HOME, projectURL, projectId, isFreshURL, sameFreshURL, matchesConversation, chatURL, validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, checklistManifest, scopedPrompt, mergeReminder, mergeRetryDue, recordMergeReminder, resetMergeRetry, canAssign, shouldRotate };
 globalThis.__ghrcDispatcherCore = api;
 if (typeof module !== "undefined") module.exports = api;
 })();
