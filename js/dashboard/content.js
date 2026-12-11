@@ -5,6 +5,7 @@
   const REPOSITORIES_READY_ATTR = "data-ghrc-repositories-ready";
   const NEW_CHAT_ATTR = "data-ghrc-new-chat";
   const HIDE_DICTATION_ATTR = "data-ghrc-hide-dictation";
+  const HIDE_ATTACHMENT_ATTR = "data-ghrc-hide-attachment";
   const COMPACT_HEADER_ATTR = "data-ghrc-compact-header";
   const COMPOSER_READY_ATTR = "data-ghrc-composer-ready";
   const HIDDEN_WELCOME_CLASS = "ghrc-hidden-welcome";
@@ -179,12 +180,17 @@
   async function loadDisplayPreferences() {
     const preferences = await chrome.storage.local.get({
       hideDictationButton: false,
+      hideAttachmentButton: false,
       compactNewChatHeader: true,
     });
     if (!context.active()) return;
     document.documentElement.toggleAttribute(
       HIDE_DICTATION_ATTR,
       Boolean(preferences.hideDictationButton),
+    );
+    document.documentElement.toggleAttribute(
+      HIDE_ATTACHMENT_ATTR,
+      preferences.hideAttachmentButton === true,
     );
     document.documentElement.toggleAttribute(
       COMPACT_HEADER_ATTR,
@@ -1413,7 +1419,7 @@
       if (hint) hint.textContent = searchShortcutUtils.format(repositorySearchShortcut);
     }
 
-    if (changes.hideDictationButton || changes.compactNewChatHeader) {
+    if (changes.hideDictationButton || changes.hideAttachmentButton || changes.compactNewChatHeader) {
       void context.run(loadDisplayPreferences);
     }
 
