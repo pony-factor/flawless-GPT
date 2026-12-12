@@ -7,7 +7,7 @@
   let scheduled=false,revision=0;
   function makeLink(issue) {
     const a=document.createElement("a");a.className="ghrc-pinned-issue";
-    a.href=issue.url;a.target="_blank";a.rel="noopener noreferrer";
+    a.href=issue.url;a.target="_self";
     const title=document.createElement("strong");
     title.textContent=a.title=model.displayTitle(issue);
     const subtitle=document.createElement("small");
