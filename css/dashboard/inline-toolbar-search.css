@@ -68,3 +68,17 @@
     top: 64px;
   }
 }
+
+/* A standalone search bar needs neither a dashboard frame nor toolbar offsets. */
+#github-repositories-for-chatgpt[data-ghrc-search-only] {
+  background: transparent;
+  border: 0;
+  width: 720px;
+  margin: 12px 0;
+}
+
+#github-repositories-for-chatgpt[data-ghrc-search-only] .ghrc-search-area {
+  position: relative;
+  inset: auto;
+  padding: 0;
+}

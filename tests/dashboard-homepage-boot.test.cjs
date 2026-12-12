@@ -7,7 +7,7 @@ const { JSDOM } = require('jsdom');
 const source = readFileSync(path.join(__dirname, '../js/dashboard/homepage-boot.js'), 'utf8');
 const bootAttribute = 'data-ghrc-homepage-booting';
 
-function start(t) {
+function start(t, { hidden = false } = {}) {
   const dom = new JSDOM('<div id="github-repositories-for-chatgpt"></div>', {
     url: 'https://chatgpt.com/',
     runScripts: 'outside-only',
@@ -20,7 +20,7 @@ function start(t) {
   window.requestAnimationFrame = () => 1;
   window.__ghrcExtensionContext = { active: () => true, onStop() {} };
   window.chrome = { storage: { local: { get: () => Promise.resolve({
-    compactNewChatHeader: true, hideRepositoryDashboard: false,
+    compactNewChatHeader: true, hideRepositoryDashboard: hidden,
   }) } } };
   window.eval(source);
   return { document: window.document, failOpen: () => failOpen() };
@@ -45,4 +45,12 @@ test('the startup deadline reveals the homepage when a mounted dashboard stalls'
   assert.equal(root.hasAttribute(bootAttribute), true);
   failOpen();
   assert.equal(root.hasAttribute(bootAttribute), false);
+});
+
+test('disabled dashboard does not delay the homepage waiting for a widget', async t => {
+  const { document } = start(t, { hidden: true });
+  document.getElementById('github-repositories-for-chatgpt').remove();
+  document.documentElement.setAttribute('data-ghrc-compact-layout-ready', 'true');
+  await Promise.resolve();
+  assert.equal(document.documentElement.hasAttribute(bootAttribute), false);
 });

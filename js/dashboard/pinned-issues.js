@@ -32,7 +32,7 @@
   }
   async function mount() {
     const sequence=++revision, widget=document.getElementById(WIDGET_ID);
-    if(!widget){document.getElementById(ID)?.remove();return;}
+    if(!widget||widget.hasAttribute("data-ghrc-search-only")){document.getElementById(ID)?.remove();return;}
     const stored=await chrome.storage.local.get({[KEY]:[]});
     if(sequence!==revision||!widget.isConnected||context?.active()===false)return;
     const issues=model.normalizePinnedIssues(stored[KEY]);
@@ -56,7 +56,7 @@
   });
   const observer=new MutationObserver(mutations=>{
     const widget=document.getElementById(WIDGET_ID),section=document.getElementById(ID);
-    if(!widget){section?.remove();return;}
+    if(!widget||widget.hasAttribute("data-ghrc-search-only")){section?.remove();return;}
     const anchor=widget;
     if(section&&anchor.nextElementSibling===section){sync(widget,section);return;}
     if(mutations.some(m=>m.target===widget||

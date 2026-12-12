@@ -17,7 +17,10 @@
     }
   }
 
-  preloadRepositories();
+  void context.run(async () => {
+    const preferences = await chrome.storage.local.get({ hideRepositoryDashboard: false, showRepositorySearch: true });
+    if (context.active() && (!preferences.hideRepositoryDashboard || preferences.showRepositorySearch !== false)) preloadRepositories();
+  });
 
   function normalizedPins(pinnedRepositories) {
     const seen = new Set();
@@ -100,7 +103,7 @@
   }
 
   async function showWarmPins(widget) {
-    if (!widget?.isConnected || widget.dataset.ghrcWarmPins) return;
+    if (!widget?.isConnected || widget.hasAttribute("data-ghrc-search-only") || widget.dataset.ghrcWarmPins) return;
     const loading = [...widget.querySelectorAll(".ghrc-state")]
       .find((element) => element.textContent.trim() === LOADING_TEXT);
     if (!loading) return;

@@ -443,6 +443,16 @@ test("cached dashboard controls and highlights mount before the host page finish
     await restartedResults.getByRole("button", { name: "Unpin missing/gone", exact: true }).waitFor();
     assert.deepEqual(await restartedResults.locator(".ghrc-repository-name").allTextContents(),
       ["another/second", "external/other", "external/project", "missing/gone"]);
+
+    await restartedWorker.evaluate(() => chrome.storage.local.set({ hideRepositoryDashboard: true, showRepositorySearch: true }));
+    await restartedWidget.locator(".ghrc-search input").waitFor();
+    await restartedPage.waitForFunction(() => document.querySelector("#github-repositories-for-chatgpt[data-ghrc-search-only] .ghrc-search input") && !document.querySelector(".ghrc-columns, .ghrc-dashboard-footer, #ghrc-pinned-issues, #ghrc-highlighted-pages"));
+    await restartedWidget.locator(".ghrc-search input").fill("external/project");
+    await restartedWidget.locator(".ghrc-search-results").getByText("external/project", { exact: true }).waitFor();
+    await restartedWorker.evaluate(() => chrome.storage.local.set({ showRepositorySearch: false }));
+    await restartedWidget.waitFor({ state: "detached" });
+    await restartedWorker.evaluate(() => chrome.storage.local.set({ hideRepositoryDashboard: false, showRepositorySearch: true }));
+    await restartedWidget.locator(".ghrc-columns .ghrc-repository").waitFor();
   } finally {
     releaseStalledResponses();
     t.signal.removeEventListener("abort", abort);

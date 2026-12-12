@@ -39,8 +39,10 @@
       settings.compactNewChatHeader
       && !root.hasAttribute(COMPACT_LAYOUT_READY_ATTR)
     ) return;
-    const widget = document.getElementById(WIDGET_ID);
-    if (!widget || (!settings.hideRepositoryDashboard && !widget.hasAttribute(REPOSITORIES_READY_ATTR))) return;
+    if (!settings.hideRepositoryDashboard) {
+      const widget = document.getElementById(WIDGET_ID);
+      if (!widget || !widget.hasAttribute(REPOSITORIES_READY_ATTR)) return;
+    }
 
     reveal();
   }

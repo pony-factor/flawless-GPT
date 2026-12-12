@@ -26,6 +26,8 @@
   const REPOSITORIES_PER_COLUMN = 7;
   const DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
   let mountScheduled = false;
+  let dashboardPreferences = null;
+  let dashboardPreferenceRevision = 0;
   let repositoryRequest = null;
   let repositorySearchQuery = "";
   let restoreRepositorySearchFocus = false;
@@ -610,7 +612,7 @@
       actions.append(dispatcher);
     }
     toolbar.append(actions);
-    widget.append(toolbar);
+    if (!widget.hasAttribute("data-ghrc-search-only")) widget.append(toolbar);
 
     if (showRepositorySearch) {
       const searchArea = document.createElement("div");
@@ -1179,13 +1181,15 @@
       payload.mode,
       pinnedRepositories,
       showRepositorySearch,
-      showRepositoryTotal,
-      showBulkMergeButton,
+      !widget.hasAttribute("data-ghrc-search-only") && showRepositoryTotal,
+      !widget.hasAttribute("data-ghrc-search-only") && showBulkMergeButton,
       customRepositories,
       searchShortcut,
       enableCustomRepositorySearch,
       externalPins,
     );
+
+    if (widget.hasAttribute("data-ghrc-search-only")) return;
 
     const groups = groupRepositories(
       dashboardRepositories,
@@ -1321,7 +1325,9 @@
   function createWidget() {
     const widget = document.createElement("section");
     widget.id = WIDGET_ID;
-    widget.setAttribute("aria-label", "GitHub repositories");
+    widget.toggleAttribute("data-ghrc-search-only", dashboardPreferences.hideRepositoryDashboard);
+    widget.setAttribute("aria-label", dashboardPreferences.hideRepositoryDashboard
+      ? "GitHub repository search" : "GitHub repositories");
 
     const loading = document.createElement("p");
     loading.className = "ghrc-state";
@@ -1356,6 +1362,13 @@
       return;
     }
 
+    if (!dashboardPreferences || (dashboardPreferences.hideRepositoryDashboard && !dashboardPreferences.showRepositorySearch)) {
+      existingWidget?.remove();
+      layoutObserver?.disconnect();
+      observedLayoutContainer = null;
+      return;
+    }
+
     if (existingWidget) {
       if (existingWidget.previousElementSibling !== composer) {
         composer.insertAdjacentElement("afterend", existingWidget);
@@ -1381,7 +1394,7 @@
   }
 
   document.addEventListener("keydown", (event) => {
-    if (!searchShortcutUtils.matches(event, repositorySearchShortcut)) return;
+    if (!dashboardPreferences?.showRepositorySearch || !searchShortcutUtils.matches(event, repositorySearchShortcut)) return;
     if (!searchShortcutUtils.hasModifiers(repositorySearchShortcut)
       && searchShortcutUtils.isEditable(event, document)
       && !searchShortcutUtils.isEmptyComposer(event, repositorySearchShortcut)) return;
@@ -1407,6 +1420,10 @@
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
 
+    if (changes.hideRepositoryDashboard || changes.showRepositorySearch) {
+      void context.run(loadDashboardPreferences);
+    }
+
     if (changes.repositorySearchShortcut) {
       repositorySearchShortcut = searchShortcutUtils.normalize(changes.repositorySearchShortcut.newValue);
       const hint = document.querySelector(`#${WIDGET_ID} .ghrc-search kbd`);
@@ -1425,7 +1442,6 @@
       || changes.ownerGroupsPerPage
       || changes.enableCustomRepositorySearch
       || changes.customRepositorySearchOverrides
-      || changes.showRepositorySearch
       || changes.showRepositoryTotal
       || changes.showBulkMergeButton
       || changes.personalRepositoryColumnTitle
@@ -1444,13 +1460,30 @@
     }
   });
 
-  // Warm repository data as soon as the content script starts. On a cache hit this
-  // resolves while ChatGPT is still building the page, so the dashboard can paint
-  // with data on its first mount instead of visibly arriving afterward.
-  void requestRepositories().catch(error => {
-    repositoryRequest = null;
-    if (/extension context invalidated/i.test(error?.message || "") || !context.active()) context.handleError(error);
-  });
+  async function loadDashboardPreferences() {
+    const revision = ++dashboardPreferenceRevision;
+    const next = await chrome.storage.local.get({ hideRepositoryDashboard: false, showRepositorySearch: true });
+    if (!context.active() || revision !== dashboardPreferenceRevision) return;
+    const previous = dashboardPreferences;
+    dashboardPreferences = { hideRepositoryDashboard: Boolean(next.hideRepositoryDashboard), showRepositorySearch: next.showRepositorySearch !== false };
+    if (previous && previous.hideRepositoryDashboard === dashboardPreferences.hideRepositoryDashboard
+      && previous.showRepositorySearch === dashboardPreferences.showRepositorySearch) return;
+    restoreRepositorySearchFocus ||= Boolean(document.activeElement?.closest(`#${WIDGET_ID} .ghrc-search-area`));
+    document.getElementById(WIDGET_ID)?.remove();
+    if (dashboardPreferences.hideRepositoryDashboard && !dashboardPreferences.showRepositorySearch) {
+      repositoryRequest = null;
+      restoreRepositorySearchFocus = false;
+    } else if (!previous) {
+      // Warm the cache only when the dashboard or search is enabled.
+      void requestRepositories().catch(error => {
+        repositoryRequest = null;
+        if (/extension context invalidated/i.test(error?.message || "") || !context.active()) context.handleError(error);
+      });
+    }
+    scheduleMount();
+  }
+
+  void context.run(loadDashboardPreferences);
 
   void context.run(loadDisplayPreferences);
   scheduleMount();
