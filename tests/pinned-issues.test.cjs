@@ -71,3 +71,44 @@ test("pinning an issue saves its GitHub title and preserves an explicit label",a
     window.close();
   }
 });
+
+
+test("pinned issue cards open in the current tab", async () => {
+  const dom = new JSDOM(
+    "<!doctype html><base target=\"_blank\"><div id=\"github-repositories-for-chatgpt\"></div>",
+    { runScripts: "outside-only", pretendToBeVisual: true }
+  );
+  const { window } = dom;
+  const issueUrl = "https://github.com/owner/repo/issues/42";
+  window.__ghrcExtensionContext = {
+    active: () => true,
+    onStop() {},
+  };
+  window.__ghrcPinnedIssues = {
+    normalizePinnedIssues,
+    displayTitle: issue => issue.label || issue.title || issue.repository + " #" + issue.number,
+    fetchTitle: async () => "",
+  };
+  window.chrome = {
+    storage: {
+      local: {
+        get: async () => ({
+          pinnedIssues: [{ url: issueUrl, title: "Keep the conversation in place" }],
+        }),
+      },
+      onChanged: { addListener() {} },
+    },
+  };
+  try {
+    window.eval(fs.readFileSync(path.join(__dirname, "..", "js/dashboard/pinned-issues.js"), "utf8"));
+    await new Promise(resolve => window.requestAnimationFrame(resolve));
+    await new Promise(setImmediate);
+    const link = window.document.querySelector("#ghrc-pinned-issues a");
+    assert.ok(link, "pinned issue link should be rendered");
+    assert.equal(link.href, issueUrl);
+    assert.equal(link.getAttribute("target"), "_self");
+    assert.equal(link.getAttribute("rel"), null);
+  } finally {
+    window.close();
+  }
+});
