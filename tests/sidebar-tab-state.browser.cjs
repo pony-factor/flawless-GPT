@@ -4,10 +4,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 test('sidebar toggles stay in their tab while new documents start collapsed', async () => {
-  const browser = await chromium.launch({
-    executablePath: '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-    headless: true,
-  });
+  const browser = await chromium.launch({ headless: true });
   try {
     const context = await browser.newContext();
     await context.addCookies([{

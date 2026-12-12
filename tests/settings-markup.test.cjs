@@ -74,3 +74,11 @@ test("dashboard settings place pinned issues and highlights above pinned reposit
   const repositories = dashboard.indexOf("<legend>Pinned repositories</legend>");
   assert.ok(issues >= 0 && issues < highlights && highlights < repositories);
 });
+
+
+test("ChatGPT display settings expose the optional sidebar hover preference", () => {
+  const source = fs.readFileSync(path.join(root, "js/settings/autofocus-options.js"), "utf8");
+  assert.match(source, /HOVER_REVEAL_SIDEBAR_SETTING_KEY = "hoverRevealSidebar"/);
+  assert.match(source, /<strong>Reveal sidebar on hover<\/strong>/);
+  assert.match(source, /bindCheckbox\(sidebarHoverInput, HOVER_REVEAL_SIDEBAR_SETTING_KEY, false\)/);
+});

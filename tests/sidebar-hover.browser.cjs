@@ -5,7 +5,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 let browser;
-before(async () => { browser = await chromium.launch({executablePath:'/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',headless:true}); });
+before(async () => { browser = await chromium.launch({headless:true}); });
 after(async () => { await browser?.close(); });
 async function fixture({labels=['Show sidebar','Hide sidebar'], enabled=true, expanded=false, delay=0, storageDelay=0, duplicate=false, mouseOnly=false, pausedFrames=false, ignoreExitOutEvents=false, routePath="/"}={}) {
   const page = await browser.newPage();
