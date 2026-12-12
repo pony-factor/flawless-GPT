@@ -12,6 +12,16 @@ assert.equal(manifest.manifest_version, 3, "Flawless must remain a Manifest V3 e
 assert.match(manifest.version, /^\d+\.\d+\.\d+(?:\.\d+)?$/, "Invalid extension version");
 assert.ok(Array.isArray(manifest.content_scripts) && manifest.content_scripts.length, "Missing content scripts");
 
+const chatgptMainWorld = manifest.content_scripts.find(script =>
+  script.world === "MAIN" && script.matches?.includes("https://chatgpt.com/*"));
+const chatgptIsolatedWorld = manifest.content_scripts.find(script =>
+  !script.world && script.matches?.includes("https://chatgpt.com/*")
+    && script.js?.includes("js/core/extension-context.js"));
+assert.ok(chatgptMainWorld?.js?.includes("js/sidebar/tab-state.js"),
+  "Per-tab sidebar state must run in the ChatGPT MAIN world");
+assert.ok(chatgptIsolatedWorld?.js?.includes("js/sidebar/collapse-sidebar.js"),
+  "Sidebar hover automation must run in the extension isolated world");
+
 function verifyFile(relativePath, source) {
   assert.equal(typeof relativePath, "string", source + " must reference a filename");
   assert.ok(relativePath.length > 0 && !path.isAbsolute(relativePath)
