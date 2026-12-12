@@ -155,52 +155,24 @@ test('the modern toolbar keeps the native New chat action and uses its icon slot
   await page.close();
 });
 
-test('the app navigation rail uses its native Home button for the mascot', async () => {
+test('the app navigation rail leaves Home native while the mascot stays over the sidebar toggle', async () => {
   const page = await fixture({
-    html: `<style>
-      .home-icon { display: inline-flex; position: relative; }
-      .absolute.end-0.top-0 { position: absolute; right: 4px; top: 4px; z-index: 1;
-        width: 8px; height: 8px; background: green; border-radius: 50%; }
-    </style><nav aria-label="App navigation" data-app-navigation-rail="true">
-      <button data-sidebar-destination="builtin:home" onclick="window.homeClicks=(window.homeClicks||0)+1">
-        <span class="home-icon"><svg aria-hidden="true" width="20" height="20"></svg><span class="home-indicator absolute end-0 top-0" aria-hidden="true"></span></span>
-        <span>Home</span>
-      </button>
-      <button data-sidebar-destination="builtin:space" style="position: relative">Space<span class="absolute end-0 top-0" aria-hidden="true"></span></button>
-    </nav><header><button aria-label="New chat"><svg width="20" height="20"></svg></button></header>`,
+    html: '<style>body{margin:0}aside{position:fixed;left:0;top:0;width:260px;height:100vh;background:#eee}svg{width:24px;height:24px}button{display:flex;align-items:center}aside button[aria-label="Show sidebar"]{position:absolute;left:7px;top:12px;width:44px;height:44px}</style><nav aria-label="App navigation" data-app-navigation-rail="true"><button data-sidebar-destination="builtin:home" onclick="window.homeClicks=(window.homeClicks||0)+1"><svg aria-hidden="true" width="20" height="20"></svg><span>Home</span></button></nav><aside><button aria-label="Show sidebar" onclick="window.sidebarClicks=(window.sidebarClicks||0)+1"><svg></svg></button><button aria-label="New chat" onclick="window.newChats=(window.newChats||0)+1"><svg></svg><span>New chat</span></button></aside>',
     route: '/c/example',
   });
   const home = page.getByRole('button', { name: 'Home', exact: true });
-  const newChat = page.getByRole('button', { name: 'New chat', exact: true });
-  const mascot = home.locator('.ghrc-flawless-mascot-image');
+  const toggle = page.getByRole('button', { name: 'Show sidebar' });
+  const mascot = page.locator('#ghrc-flawless-corner');
   assert.equal(await page.locator('.ghrc-flawless-mascot-image').count(), 1);
-  assert.equal(await home.locator('svg').isVisible(), false);
-  assert.equal(await newChat.locator('svg').isVisible(), true);
-  assert.equal(await home.locator('.home-indicator').isVisible(), true);
-  assert.equal(await page.getByRole('button', { name: 'Space', exact: true }).locator('.absolute.end-0.top-0').isVisible(), true);
-  assert.equal(await mascot.evaluate(image => {
-    const indicator = image.parentElement.querySelector('.home-indicator');
-    const { x, y, width, height } = indicator.getBoundingClientRect();
-    image.style.pointerEvents = 'auto';
-    const front = document.elementFromPoint(x + width / 2, y + height / 2);
-    image.style.removeProperty('pointer-events');
-    return front === image;
-  }), true);
-  await home.hover();
-  assert.match(await mascot.getAttribute('src'), /SB-full\.gif$/);
+  assert.equal(await mascot.count(), 1);
+  assert.equal(await home.locator('svg').isVisible(), true);
+  assert.equal(await toggle.locator('svg').isVisible(), false);
+  assert.deepEqual(await mascot.boundingBox(), { x: 13, y: 18, width: 33, height: 33 });
   await home.press('Enter');
   assert.equal(await page.evaluate(() => window.homeClicks), 1);
-
-  await home.evaluate(element => { element.firstElementChild.outerHTML = element.firstElementChild.outerHTML.replace(/<img[^>]+>/, ''); });
-  await mascot.waitFor();
-  assert.equal(await home.locator('svg').isVisible(), false);
-  await page.evaluate(() => {
-    chrome.runtime = undefined;
-    __ghrcExtensionContext.active();
-  });
-  assert.equal(await mascot.count(), 0);
-  assert.equal(await home.locator('svg').isVisible(), true);
-  assert.equal(await home.locator('.home-indicator').isVisible(), true);
+  await mascot.click();
+  assert.equal(await page.evaluate(() => window.newChats), 1);
+  assert.equal(await page.evaluate(() => window.sidebarClicks || 0), 0);
   assert.deepEqual(page.errors, []);
   await page.close();
 });
