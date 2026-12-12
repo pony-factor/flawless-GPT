@@ -33,6 +33,10 @@ test("cached dashboard controls and highlights mount before the host page finish
     web_accessible_resources: [{ resources: ["artwork/*"], matches: ["http://127.0.0.1/*"] }],
   }));
   fs.writeFileSync(path.join(extension, workerScript), `
+    const restartState = chrome.storage.local.get({ repositoriesReleasedOnRestart: false })
+      .then(({ repositoriesReleasedOnRestart }) => {
+        if (repositoriesReleasedOnRestart) globalThis.repositoriesReleased = true;
+      });
     chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (message.type === "load-repositories") {
         const respond = async () => {
@@ -51,14 +55,16 @@ test("cached dashboard controls and highlights mount before the host page finish
             repositories:ownerOrder.includes("external") ? [local,other] : [local],
             searchRepositories:fixtureMetadataUnavailable ? [local,other,second] : [local,external,other,second]});
         };
-        if (globalThis.repositoriesReleased) {
-          void respond();
-          return true;
-        }
-        globalThis.releaseRepositories = () => {
-          globalThis.repositoriesReleased = true;
-          void respond();
-        };
+        void restartState.then(() => {
+          if (globalThis.repositoriesReleased) {
+            void respond();
+            return;
+          }
+          globalThis.releaseRepositories = () => {
+            globalThis.repositoriesReleased = true;
+            void respond();
+          };
+        }).catch(error => reply({ok:false,error:String(error)}));
         return true;
       }
       else {
@@ -178,6 +184,35 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.equal(state.styled, "flex");
     assert.ok(state.imageHeight > 0 && state.imageHeight < 50);
     assert.equal(state.launcher, true);
+    // The real manifest and shared storage listener must hide only the native
+    // plus trigger, including when ChatGPT replaces it after hydration.
+    await page.evaluate(() => {
+      const fixture = document.createElement("div");
+      fixture.id = "attachment-visibility-fixture";
+      fixture.innerHTML = '<button type="button" data-testid="composer-plus-btn">+</button><input type="file"><button type="button" aria-label="Remove attachment">Remove</button>';
+      document.querySelector("form").append(fixture);
+    });
+    const fixture = page.locator("#attachment-visibility-fixture");
+    const plus = fixture.locator("button").first();
+    const upload = fixture.locator('input[type="file"]');
+    const remove = fixture.getByRole("button", { name: "Remove attachment" });
+    await plus.waitFor({ state: "visible" });
+    await worker.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: true }));
+    await plus.waitFor({ state: "hidden" });
+    assert.equal(await plus.count(), 1);
+    assert.equal(await upload.isEnabled(), true);
+    assert.equal(await upload.isVisible(), true);
+    assert.equal(await remove.isVisible(), true);
+    await plus.evaluate(button => {
+      const replacement = button.cloneNode(true);
+      replacement.removeAttribute("data-testid");
+      replacement.setAttribute("data-composer-navigation-target", "add-context");
+      button.replaceWith(replacement);
+    });
+    await plus.waitFor({ state: "hidden" });
+    await worker.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: false }));
+    await plus.waitFor({ state: "visible" });
+    await fixture.evaluate(element => element.remove());
     const bulkMerge = page.locator(".ghrc-chat-dispatcher");
     assert.equal(await bulkMerge.count(), 1, "bulk merge stays enabled for existing users");
     assert.equal(await bulkMerge.getAttribute("aria-label"), "Bulk merge");
@@ -415,6 +450,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     await repoSearch.press("Escape");
     assert.deepEqual(errors, []);
 
+    await worker.evaluate(() => chrome.storage.local.set({ repositoriesReleasedOnRestart: true }));
     await page.route("https://wooten.link/", route => route.fulfill({ body: "WootenLink" }));
     await Promise.all([
       page.waitForURL("https://wooten.link/"),
@@ -431,9 +467,11 @@ test("cached dashboard controls and highlights mount before the host page finish
     });
     context.setDefaultTimeout(10000);
     context.setDefaultNavigationTimeout(10000);
+    // Keep the worker handle for the post-restart display-preference checks;
+    // the persisted fixture state releases its initial repository response.
     const restartedWorker = context.serviceWorkers().find(isDashboardWorker)
       || await context.waitForEvent("serviceworker", { predicate: isDashboardWorker, timeout: 10000 });
-    await restartedWorker.evaluate(() => { globalThis.repositoriesReleased = true; });
+
     const restartedPage = await context.newPage();
     await restartedPage.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "domcontentloaded" });
     const restartedWidget = restartedPage.locator("#github-repositories-for-chatgpt");

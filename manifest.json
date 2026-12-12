@@ -92,6 +92,7 @@
         "css/sidebar/chat-dates.css",
         "css/dashboard/styles.css",
         "css/composer/hide-dictation.css",
+        "css/composer/hide-attachment.css",
         "css/dashboard/owner-grid.css",
         "css/dashboard/private-repository-lock.css",
         "css/dashboard/inline-toolbar-search.css",
