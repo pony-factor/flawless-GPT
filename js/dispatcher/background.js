@@ -106,6 +106,7 @@ const pauseEpoch = new Map();
 const persistedPauseEpoch = new Map();
 let nextPauseEpoch = 0;
 const dirtyTasks = new WeakSet();
+const unsavedStates = new WeakSet();
 const savedMetadata = new WeakMap();
 let registrySerial = Promise.resolve();
 
@@ -164,11 +165,16 @@ async function requireUndeleted(id) {
   const values = await chrome.storage.local.get([DELETED_KEY]);
   if ((values[DELETED_KEY] || []).includes(id)) throw Error('This dispatcher session was deleted.');
 }
-function registerSession(id) {
+function saveNewSession(id, values) {
   return withRegistry(async () => {
     await requireUndeleted(id);
     const ids = await sessionIds();
-    if (!ids.includes(id)) await chrome.storage.local.set({ [REGISTRY_KEY]: [...ids, id] });
+    // Publish the session and its first saved state together. Visiting an
+    // unused dashboard must not create a persistent registry entry.
+    await chrome.storage.local.set({
+      ...values,
+      ...(!ids.includes(id) ? { [REGISTRY_KEY]: [...ids, id] } : {})
+    });
   });
 }
 function deleteSession(id, target) {
@@ -253,6 +259,7 @@ const summarizeTasks = tasks => ({
 const readState = async (id = 'legacy') => {
   const values = await chrome.storage.local.get([stateKey(id), tasksKey(id), pausedKey(id)]);
   const state = metadataFrom(values, id);
+  if (!values[stateKey(id)]) unsavedStates.add(state);
   if (Array.isArray(state.tasks)) {
     markTasks(state);
   } else {
@@ -277,7 +284,12 @@ async function save(state) {
   if (!writeTasks && savedMetadata.get(state) === encoded) return;
   const values = { [stateKey(state.id)]: metadata };
   if (writeTasks) values[tasksKey(state.id)] = tasks;
-  await chrome.storage.local.set(values);
+  if (unsavedStates.has(state)) {
+    await saveNewSession(state.id, values);
+    unsavedStates.delete(state);
+  } else {
+    await chrome.storage.local.set(values);
+  }
   savedMetadata.set(state, encoded);
   dirtyTasks.delete(state);
 }
@@ -292,7 +304,10 @@ const dashboardSession = sender => {
 async function listSessions() {
   const sessions = [];
   for (const id of await sessionIds()) {
-    const state = await readMetadata(id);
+    const values = await chrome.storage.local.get([stateKey(id), pausedKey(id)]);
+    // Older versions registered dashboard visits without ever saving state.
+    if (!values[stateKey(id)]) continue;
+    const state = metadataFrom(values, id);
     const summary = state.taskSummary || summarizeTasks(state.tasks || []);
     sessions.push({ id, repository: state.repository, paused: state.paused, tasks: summary.total,
       merged: summary.merged, workers: state.workers.length, workerLimit: workerLimit(state) });
@@ -720,10 +735,10 @@ async function tick(id = 'legacy') {
 
 async function command(message, id = 'legacy') {
   if (!SESSION_ID.test(id)) throw Error('Invalid dispatcher session.');
-  await registerSession(id);
+  await requireUndeleted(id);
+  if (message.type === 'sessions') return { ok: true, sessions: await listSessions() };
   const state = await readState(id);
   if (message.type === 'state') return { ok: true, state };
-  if (message.type === 'sessions') return { ok: true, sessions: await listSessions() };
   if (message.type === 'preferences') {
     if (!state.paused) throw Error('Pause before changing dispatcher preferences.');
     if ('workerLimit' in message) {
