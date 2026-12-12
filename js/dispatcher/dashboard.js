@@ -15,6 +15,7 @@ let stateRevision = 0;
 let pendingWorkerLimit = null;
 let savingWorkerLimit = false;
 const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
+const shortenCommitHashes = value => String(value ?? '').replace(/\b[0-9a-f]{40}\b/gi, sha => `${sha.slice(0, 10)}…`);
 const notice = text => { $('notice').textContent = text; $('notice').hidden = !text; };
 function markDeleted() {
   deleted = true;
@@ -155,7 +156,11 @@ function render() {
     if (worker?.mergeIssue && Object.hasOwn(MERGE_ISSUES, worker.mergeIssue.code)) {
       const issue = worker.mergeIssue;
       const label = MERGE_ISSUES[issue.code].label;
-      card.append(el('p', `${issue.taskId}: ${label} — ${issue.detail}`, 'error'));
+      const message = `${issue.taskId}: ${label} — ${issue.detail}`;
+      const detail = el('p', shortenCommitHashes(message), 'error');
+      detail.title = message;
+      detail.setAttribute('aria-label', message);
+      card.append(detail);
       if (worker.phase === 'merge-review') {
         const controls = el('div', undefined, 'review-actions');
         const retry = el('button', 'Retry existing task');
