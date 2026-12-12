@@ -13,6 +13,8 @@
   const PUMP_INTERVAL_MS = 250;
   const SUBMIT_TIMEOUT_MS = 5_000;
   const SAVE_DEBOUNCE_MS = 180;
+  const SEARCH_UNIT_SELECTOR = "[data-content-search-unit-key], [data-chatgpt-search-unit-key]";
+  const GENERATED_IMAGE_SELECTOR = '[data-testid="generated-image-gallery"]';
 
   const pageSessionId = globalThis.crypto?.randomUUID?.()
     || `session-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -43,6 +45,9 @@
   let nativeSubmission = null;
   let nativeDraft = null;
   const capturedFiles = new Map();
+  const pastedImageFiles = new WeakMap();
+  let pendingImagePaste = null;
+  const IMAGE_PASTE_PREVIEW_MS = 2_000;
   const CAPTURED_FILE_SWEEP_MS = 30_000;
   let capturedFilesSweepTimer = null;
 
@@ -58,14 +63,38 @@
     return outsideInputs.length === 1 ? outsideInputs[0] : null;
   }
 
+  const ATTACHMENT_CARD_SELECTOR = '[data-filename], [data-file-name], .group\\/composer-attachment';
+
   function attachmentCard(button) {
-    return button.closest('[data-filename], [data-file-name], .group\\/composer-attachment')
-      || button.parentElement;
+    return button.closest(ATTACHMENT_CARD_SELECTOR) || button.parentElement;
+  }
+
+  function bindPastedImage(form, buttons) {
+    const paste = pendingImagePaste;
+    if (!paste) return;
+    if (paste.form !== form || paste.key !== conversationKey() || Date.now() > paste.deadline) {
+      pendingImagePaste = null;
+      return;
+    }
+    const cards = new Set(buttons.map(attachmentCard));
+    if (cards.size <= paste.cards.size) return;
+    if (cards.size !== paste.cards.size + 1 || [...paste.cards].some(card => !cards.has(card))) {
+      pendingImagePaste = null;
+      return;
+    }
+    const [added] = [...cards].filter(card => !paste.cards.has(card));
+    // Clipboard images can share a filename, while their native previews may
+    // only say "Image". Match the single new preview to this paste event.
+    if (!added?.querySelector("img")) return;
+    pastedImageFiles.set(added, paste.file);
+    pendingImagePaste = null;
   }
 
   function capturedFileForButton(button) {
     const card = attachmentCard(button);
     if (!card) return null;
+    const pastedImage = pastedImageFiles.get(card);
+    if (pastedImage) return pastedImage;
     const labels = [button.getAttribute("aria-label") || "", card.textContent || ""];
     for (const node of [card, ...card.querySelectorAll('[title], [data-filename], [data-file-name], img')]) {
       labels.push(node.getAttribute("title") || "", node.getAttribute("data-filename") || "",
@@ -122,8 +151,10 @@
         const label = button.getAttribute("aria-label") || "";
         return !/selected text|quote|quoted/i.test(label)
           && !standaloneMentions.some(app => app.remove === button)
-          && (/file|attachment|image|upload/i.test(label) || attachmentSurface?.contains(button));
+          && (/file|attachment|image|upload/i.test(label) || attachmentSurface?.contains(button)
+            || button.closest(ATTACHMENT_CARD_SELECTOR));
       });
+    bindPastedImage(form, files);
     const fileTokens = files.map(capturedFileForButton);
     const quoteRoot = form.querySelector('[data-composer-quote], [data-testid="composer-reply-preview"], [data-testid="composer-quote"], blockquote');
     const quoteButton = quoteRoot?.querySelector("button") || form.querySelector('button[aria-label*="Remove quote" i], button[aria-label*="Remove quoted" i], button[aria-label*="Clear quote" i]');
@@ -145,18 +176,16 @@
 
   async function captureComposerContext(composer) {
     const state = composerContext(composer);
-    if (state.unknown) return null;
+    if (state.unknown || state.fileTokens.some(file => !file)
+      || new Set(state.fileTokens).size !== state.fileTokens.length) return null;
     const attachments = [];
-    for (const [index] of state.files.entries()) {
-      const file = state.fileTokens[index];
-      if (!file) return null;
+    for (const file of state.fileTokens) {
       const dataUrl = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
         reader.onerror = () => reject(reader.error);
         reader.readAsDataURL(file);
       });
-      if (attachments.some(attachment => attachment.name === file.name)) return null;
       attachments.push({ name: file.name, type: file.type, lastModified: file.lastModified, dataUrl });
     }
     const quotedContent = state.quote?.cloneNode(true);
@@ -428,12 +457,20 @@
   // Keep the original bytes: uploaded chips alone cannot recreate a file.
   for (const type of ["change", "drop", "paste"]) {
     document.addEventListener(type, event => {
+      if (!context.active()) return;
       const form = findComposerForm();
       const target = event.target;
       const composerInput = findAttachmentInput();
       if (!form || !(form.contains(target) || (type === "change" && target === composerInput))) return;
-      const files = target?.files || event.dataTransfer?.files || event.clipboardData?.files;
-      for (const file of files || []) capturedFiles.set(file.name, file);
+      const files = [...(target?.files || event.dataTransfer?.files || event.clipboardData?.files || [])];
+      if (!files.length) return;
+      const singlePastedImage = type === "paste" && files.length === 1 && files[0].type.startsWith("image/");
+      const state = (pendingImagePaste || singlePastedImage) && composerContext();
+      pendingImagePaste = singlePastedImage && !pendingImagePaste ? {
+        form, key: conversationKey(), file: files[0], cards: new Set(state.files.map(attachmentCard)),
+        deadline: Date.now() + IMAGE_PASTE_PREVIEW_MS,
+      } : null;
+      for (const file of files) capturedFiles.set(file.name, file);
       scheduleCapturedFileSweep();
     }, true);
   }
@@ -536,10 +573,15 @@
     return null;
   }
 
+  function roleMarkerSelector(role) {
+    const markers = `[data-message-author-role="${role}"], [data-content-search-unit-key$=":${role}"], [data-chatgpt-search-unit-key$=":${role}"]`;
+    return role === "assistant" ? `${markers}, ${GENERATED_IMAGE_SELECTOR}` : markers;
+  }
+
   function conversationRoot() {
     // ChatGPT can keep an empty conversation pane mounted before the transcript.
     const panes = [...document.querySelectorAll('[aria-label="Conversation"], [data-app-action-timeline-scroll]')].filter(isVisible);
-    return panes.find(pane => pane.querySelector('[data-message-author-role], [data-content-search-unit-key], [data-testid="generated-image-gallery"]'))
+    return panes.find(pane => pane.querySelector(`[data-message-author-role], ${SEARCH_UNIT_SELECTOR}, ${GENERATED_IMAGE_SELECTOR}`))
       || panes.find(pane => pane.matches('[aria-label="Conversation"]')) || document;
   }
 
@@ -559,9 +601,7 @@
   }
 
   function generationIndicatorIsActive() {
-    const latestAssistant = [...conversationRoot().querySelectorAll(
-      '[data-message-author-role="assistant"], [data-content-search-unit-key$=":assistant"], [data-testid="generated-image-gallery"]'
-    )].at(-1);
+    const latestAssistant = [...conversationRoot().querySelectorAll(roleMarkerSelector("assistant"))].at(-1);
     const root = latestAssistant?.closest('[data-testid^="conversation-turn-"], .group') || latestAssistant;
     if (!root) return false;
 
@@ -760,18 +800,14 @@
     return textMatchesComposer(composer, text);
   }
 
-  function roleTurns(role) {
-    const roleNodes = [...conversationRoot().querySelectorAll(
-      `[data-message-author-role="${role}"], [data-content-search-unit-key$=":${role}"]`
-      + (role === "assistant" ? ', [data-testid="generated-image-gallery"]' : '')
-    )];
+  function roleTurns(role, roleNodes = conversationRoot().querySelectorAll(roleMarkerSelector(role))) {
     const turns = [];
     const seen = new Set();
 
     for (const node of roleNodes) {
       const turn = node.closest('[data-testid^="conversation-turn-"]')
         || node.closest("article")
-        || (node.matches('[data-content-search-unit-key], [data-testid="generated-image-gallery"]') ? node.closest(".group") : null)
+        || (node.matches(`${SEARCH_UNIT_SELECTOR}, ${GENERATED_IMAGE_SELECTOR}`) ? node.closest(".group") : null)
         || node;
       if (!seen.has(turn)) {
         seen.add(turn);
@@ -793,7 +829,7 @@
 
     // Current ChatGPT groups user and assistant content in the same container.
     // Its user "Copy message" action must not count as assistant completion.
-    if (latest.querySelector('[data-content-search-unit-key]')
+    if (latest.querySelector(SEARCH_UNIT_SELECTOR)
       && !latest.querySelector('[data-message-author-role="assistant"]')) {
       return Boolean(latest.querySelector(
         '.turn-action-controls button[aria-label="Copy"], '
@@ -821,19 +857,22 @@
 
   function lifecycleSnapshot() {
     const composer = findComposerInput();
-    const userTurns = roleTurns("user");
-    const assistantTurns = roleTurns("assistant");
+    const root = conversationRoot();
+    const userMarkers = [...root.querySelectorAll(roleMarkerSelector("user"))];
+    const assistantMarkers = [...root.querySelectorAll(roleMarkerSelector("assistant"))];
+    const userTurns = roleTurns("user", userMarkers);
+    const assistantTurns = roleTurns("assistant", assistantMarkers);
     // Earlier interrupted replies can leave more user messages than answers.
     // Check message order instead of requiring lifetime counts to balance.
-    const latestUser = [...conversationRoot().querySelectorAll('[data-message-author-role="user"], [data-content-search-unit-key$=":user"]')].at(-1);
-    const latestAssistant = [...conversationRoot().querySelectorAll('[data-message-author-role="assistant"], [data-content-search-unit-key$=":assistant"], [data-testid="generated-image-gallery"]')].at(-1);
+    const latestUser = userMarkers.at(-1);
+    const latestAssistant = assistantMarkers.at(-1);
     const responseStopped = latestResponseWasStopped(latestUser);
     const latestUserAnswered = responseStopped || Boolean(latestUser && latestAssistant
       && (latestUser.compareDocumentPosition(latestAssistant) & Node.DOCUMENT_POSITION_FOLLOWING));
-    const turnCount = conversationRoot().querySelectorAll('[data-testid^="conversation-turn-"], [data-content-search-unit-key]').length;
+    const hasTurns = Boolean(root.querySelector(`[data-testid^="conversation-turn-"], ${SEARCH_UNIT_SELECTOR}`));
     // On a conversation URL the composer can mount before any history. An
     // empty transcript there is not evidence that it is safe to submit.
-    const roleStateKnown = userTurns.length > 0 || (!conversationIdFromPath() && turnCount === 0);
+    const roleStateKnown = userTurns.length > 0 || (!conversationIdFromPath() && !hasTurns);
 
     return {
       responseActive: responseIsActive(composer),
@@ -2342,6 +2381,7 @@
       lastHref = location.href;
       void context.run(() => syncConversationKey());
     }
+    if (pendingImagePaste) composerContext();
     scheduleMount();
     schedulePump();
   });
@@ -2370,6 +2410,7 @@
     clearInterval(pumpInterval);
     if (capturedFilesSweepTimer !== null) clearTimeout(capturedFilesSweepTimer);
     capturedFiles.clear();
+    pendingImagePaste = null;
     if (pumpScheduleHandle !== null) window.clearTimeout(pumpScheduleHandle);
     document.removeEventListener("visibilitychange", schedulePump);
     if (saveTimer !== null) clearTimeout(saveTimer);
