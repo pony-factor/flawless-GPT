@@ -492,7 +492,7 @@ test('sidebar mode adds only the sidebar action and preserves normal new-tab cli
   await page.close();
 });
 
-test('pinned issue cards show GitHub titles without a shelf heading or sidebar action', async () => {
+test('pinned issue cards open in the current tab and show GitHub titles without a shelf heading or sidebar action', async () => {
   const repository = 'organization-with-a-long-name/repository-with-a-very-long-name';
   const issueNumber = '123456789';
   const url = `https://github.com/${repository}/issues/${issueNumber}`;
@@ -507,7 +507,7 @@ test('pinned issue cards show GitHub titles without a shelf heading or sidebar a
   const card = shelf.getByRole('link', { name: /Keep the conversation in place/ });
   await card.waitFor();
   assert.equal(await card.getAttribute('href'), url);
-  assert.equal(await card.getAttribute('target'), '_blank');
+  assert.equal(await card.getAttribute('target'), '_self');
   assert.equal(await shelf.getByRole('heading').count(), 0);
   assert.equal(await shelf.getByRole('button', { name: 'Open link beside chat' }).count(), 0);
   const subtitle = card.locator('small');
