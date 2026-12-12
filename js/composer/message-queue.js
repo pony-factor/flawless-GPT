@@ -45,6 +45,9 @@
   let nativeSubmission = null;
   let nativeDraft = null;
   const capturedFiles = new Map();
+  const pastedImageFiles = new WeakMap();
+  let pendingImagePaste = null;
+  const IMAGE_PASTE_PREVIEW_MS = 2_000;
   const CAPTURED_FILE_SWEEP_MS = 30_000;
   let capturedFilesSweepTimer = null;
 
@@ -60,14 +63,38 @@
     return outsideInputs.length === 1 ? outsideInputs[0] : null;
   }
 
+  const ATTACHMENT_CARD_SELECTOR = '[data-filename], [data-file-name], .group\\/composer-attachment';
+
   function attachmentCard(button) {
-    return button.closest('[data-filename], [data-file-name], .group\\/composer-attachment')
-      || button.parentElement;
+    return button.closest(ATTACHMENT_CARD_SELECTOR) || button.parentElement;
+  }
+
+  function bindPastedImage(form, buttons) {
+    const paste = pendingImagePaste;
+    if (!paste) return;
+    if (paste.form !== form || paste.key !== conversationKey() || Date.now() > paste.deadline) {
+      pendingImagePaste = null;
+      return;
+    }
+    const cards = new Set(buttons.map(attachmentCard));
+    if (cards.size <= paste.cards.size) return;
+    if (cards.size !== paste.cards.size + 1 || [...paste.cards].some(card => !cards.has(card))) {
+      pendingImagePaste = null;
+      return;
+    }
+    const [added] = [...cards].filter(card => !paste.cards.has(card));
+    // Clipboard images can share a filename, while their native previews may
+    // only say "Image". Match the single new preview to this paste event.
+    if (!added?.querySelector("img")) return;
+    pastedImageFiles.set(added, paste.file);
+    pendingImagePaste = null;
   }
 
   function capturedFileForButton(button) {
     const card = attachmentCard(button);
     if (!card) return null;
+    const pastedImage = pastedImageFiles.get(card);
+    if (pastedImage) return pastedImage;
     const labels = [button.getAttribute("aria-label") || "", card.textContent || ""];
     for (const node of [card, ...card.querySelectorAll('[title], [data-filename], [data-file-name], img')]) {
       labels.push(node.getAttribute("title") || "", node.getAttribute("data-filename") || "",
@@ -124,8 +151,10 @@
         const label = button.getAttribute("aria-label") || "";
         return !/selected text|quote|quoted/i.test(label)
           && !standaloneMentions.some(app => app.remove === button)
-          && (/file|attachment|image|upload/i.test(label) || attachmentSurface?.contains(button));
+          && (/file|attachment|image|upload/i.test(label) || attachmentSurface?.contains(button)
+            || button.closest(ATTACHMENT_CARD_SELECTOR));
       });
+    bindPastedImage(form, files);
     const fileTokens = files.map(capturedFileForButton);
     const quoteRoot = form.querySelector('[data-composer-quote], [data-testid="composer-reply-preview"], [data-testid="composer-quote"], blockquote');
     const quoteButton = quoteRoot?.querySelector("button") || form.querySelector('button[aria-label*="Remove quote" i], button[aria-label*="Remove quoted" i], button[aria-label*="Clear quote" i]');
@@ -147,18 +176,16 @@
 
   async function captureComposerContext(composer) {
     const state = composerContext(composer);
-    if (state.unknown) return null;
+    if (state.unknown || state.fileTokens.some(file => !file)
+      || new Set(state.fileTokens).size !== state.fileTokens.length) return null;
     const attachments = [];
-    for (const [index] of state.files.entries()) {
-      const file = state.fileTokens[index];
-      if (!file) return null;
+    for (const file of state.fileTokens) {
       const dataUrl = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
         reader.onerror = () => reject(reader.error);
         reader.readAsDataURL(file);
       });
-      if (attachments.some(attachment => attachment.name === file.name)) return null;
       attachments.push({ name: file.name, type: file.type, lastModified: file.lastModified, dataUrl });
     }
     const quotedContent = state.quote?.cloneNode(true);
@@ -430,12 +457,20 @@
   // Keep the original bytes: uploaded chips alone cannot recreate a file.
   for (const type of ["change", "drop", "paste"]) {
     document.addEventListener(type, event => {
+      if (!context.active()) return;
       const form = findComposerForm();
       const target = event.target;
       const composerInput = findAttachmentInput();
       if (!form || !(form.contains(target) || (type === "change" && target === composerInput))) return;
-      const files = target?.files || event.dataTransfer?.files || event.clipboardData?.files;
-      for (const file of files || []) capturedFiles.set(file.name, file);
+      const files = [...(target?.files || event.dataTransfer?.files || event.clipboardData?.files || [])];
+      if (!files.length) return;
+      const singlePastedImage = type === "paste" && files.length === 1 && files[0].type.startsWith("image/");
+      const state = (pendingImagePaste || singlePastedImage) && composerContext();
+      pendingImagePaste = singlePastedImage && !pendingImagePaste ? {
+        form, key: conversationKey(), file: files[0], cards: new Set(state.files.map(attachmentCard)),
+        deadline: Date.now() + IMAGE_PASTE_PREVIEW_MS,
+      } : null;
+      for (const file of files) capturedFiles.set(file.name, file);
       scheduleCapturedFileSweep();
     }, true);
   }
@@ -2346,6 +2381,7 @@
       lastHref = location.href;
       void context.run(() => syncConversationKey());
     }
+    if (pendingImagePaste) composerContext();
     scheduleMount();
     schedulePump();
   });
@@ -2374,6 +2410,7 @@
     clearInterval(pumpInterval);
     if (capturedFilesSweepTimer !== null) clearTimeout(capturedFilesSweepTimer);
     capturedFiles.clear();
+    pendingImagePaste = null;
     if (pumpScheduleHandle !== null) window.clearTimeout(pumpScheduleHandle);
     document.removeEventListener("visibilitychange", schedulePump);
     if (saveTimer !== null) clearTimeout(saveTimer);

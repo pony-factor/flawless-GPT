@@ -1946,6 +1946,41 @@ for (const gesture of ['Enter', 'button', 'paste']) for (const prompt of ['', 'D
   await p.close();
 });
 
+test('queues separately pasted images with generic previews and the same clipboard filename', async () => {
+  const p = await fixture({ active: true });
+  try {
+    await attachmentFixture(p, { images: true });
+    const images = ['first image bytes', 'second image bytes'];
+    await p.evaluate(images => {
+      const surface = document.querySelector('[data-composer-attachments]');
+      editor.addEventListener('paste', () => {
+        const chip = surface.lastElementChild;
+        chip.removeAttribute('data-filename');
+        chip.querySelector('img').alt = 'Image';
+        chip.querySelector('button').setAttribute('aria-label', 'Remove attachment');
+      });
+      for (const bytes of images) {
+        const clipboardData = new DataTransfer();
+        clipboardData.items.add(new File([bytes], 'image.png', { type: 'image/png' }));
+        editor.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, clipboardData }));
+      }
+    }, images);
+    await p.locator('[data-composer-markdown]').press('Enter');
+    await p.waitForFunction(() => storage.queuedChatMessages?.['conversation:test']?.length === 1
+      && !document.querySelector('[data-composer-attachments]').childElementCount, null, { timeout: 5000 });
+    const item = await p.evaluate(() => storage.queuedChatMessages['conversation:test'][0]);
+    assert.equal(item.text, '');
+    assert.deepEqual(item.attachments.map(attachment => Buffer.from(attachment.dataUrl.split(',')[1], 'base64').toString()), images);
+    assert.deepEqual(await p.evaluate(() => sent), []);
+    await p.evaluate(() => finish());
+    await sentCount(p, 1);
+    assert.deepEqual(await p.evaluate(() => sentContexts), [['image.png', 'image.png']]);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    await p.close();
+  }
+});
+
 for (const prompt of ['', 'Describe this image']) test(`clipboard button queues image bytes ${prompt ? 'with text' : 'without text'}`, async () => {
   const p = await fixture({ active: true, clipboard: true });
   try {
