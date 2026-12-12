@@ -691,6 +691,26 @@ test('empty disabled send button does not deadlock; FIFO waits for complete resp
   await p.close();
 });
 
+test('queue advances after a completed reply to an attachment-only prompt with mixed turn markers', async () => {
+  const p = await fixture({ active: true, liveMarkup: true });
+  await p.evaluate(() => {
+    const user = document.querySelector('[data-content-search-unit-key$=":user"]');
+    user.setAttribute('data-chatgpt-search-unit-key', user.getAttribute('data-content-search-unit-key'));
+    user.removeAttribute('data-content-search-unit-key');
+    user.innerHTML = '<button aria-label="Pasted text attachment">Pasted text attachment</button>';
+    window.active = false;
+    update();
+  });
+  await enqueue(p, 'After the attachment');
+  await p.waitForTimeout(1800);
+  assert.deepEqual(await p.evaluate(() => sent), []);
+  await p.evaluate(() => finish());
+  await sentCount(p, 1);
+  assert.deepEqual(await p.evaluate(() => sent), ['After the attachment']);
+  assert.deepEqual(p.errors, []);
+  await p.close();
+});
+
 test('Stop queue preserves messages across reload; Resume sends them', async () => {
   const p = await fixture({ active: true });
   await enqueue(p, 'Saved');
