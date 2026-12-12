@@ -114,8 +114,10 @@
   }
 
   function isVisible(control) {
+    // Avoid resolving ChatGPT's computed styles; doing so exposes deprecated
+    // position-visibility declarations in the host page's current stylesheet.
     const bounds = control.getBoundingClientRect();
-    return bounds.width && bounds.height && getComputedStyle(control).visibility === "visible";
+    return bounds.width > 0 && bounds.height > 0;
   }
 
   function reconcile() {

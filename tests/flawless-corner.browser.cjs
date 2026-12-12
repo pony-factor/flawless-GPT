@@ -279,3 +279,24 @@ test('native ChatGPT wordmark stays hidden as the sidebar opens and updates', as
   assert.deepEqual(page.errors, []);
   await page.close();
 });
+
+test('visibility checks avoid computed-style resolution', async () => {
+  const page = await fixture();
+  try {
+    await page.evaluate(() => {
+      const nativeGetComputedStyle = window.getComputedStyle.bind(window);
+      window.computedStyleReads = 0;
+      window.getComputedStyle = (...args) => {
+        window.computedStyleReads += 1;
+        return nativeGetComputedStyle(...args);
+      };
+      window.dispatchEvent(new Event('resize'));
+    });
+    assert.equal(await page.evaluate(() => window.computedStyleReads), 0);
+    assert.equal(await page.locator('#ghrc-flawless-corner').count(), 1);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
