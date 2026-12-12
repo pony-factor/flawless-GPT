@@ -210,6 +210,52 @@ test('dashboard worker limit updates the slider, count, and worker cards', async
   } finally { window.close(); }
 });
 
+
+test('worker card details shorten commit hashes and wrap inside the card', async () => {
+  const { JSDOM } = require('jsdom');
+  const html = fs.readFileSync(path.join(root, 'chat-dispatcher.html'), 'utf8');
+  const styles = fs.readFileSync(path.join(root, 'css/composer/chat-dispatcher.css'), 'utf8');
+  const script = fs.readFileSync(path.join(root, 'js/dispatcher/dashboard.js'), 'utf8');
+  const sha = '0123456789abcdef0123456789abcdef01234567';
+  const detail = `PR #1002, branch birch-bucket, head ${sha} Workflow 49007282657 remains with three jobs outstanding.`;
+  const issue = { taskId: 'checklist-0120', code: 'ci-pending', detail };
+  const state = {
+    paused: true,
+    workerLimit: 1,
+    tasks: [{ status: 'pending' }],
+    workers: [{ slot: 1, tabId: 1, taskId: issue.taskId, phase: 'merge-review',
+      activity: 'CI pending', mergeIssue: issue }],
+    events: [],
+  };
+  const dom = new JSDOM(html, {
+    url: 'https://example.test/chat-dispatcher.html?session=legacy',
+    runScripts: 'outside-only',
+  });
+  const { window } = dom;
+  try {
+    window.chrome = {
+      runtime: { id: 'test', sendMessage: async message => {
+        if (message.type === 'ghrc-chat-dispatcher:state') return { ok: true, state };
+        if (message.type === 'ghrc-chat-dispatcher:sessions') return { ok: true, sessions: [] };
+        return { ok: true };
+      } },
+      storage: { onChanged: { addListener() {} } },
+    };
+    window.eval(dashboardScript());
+    await new Promise(resolve => setImmediate(resolve));
+    const error = window.document.querySelector('#workers .worker .error');
+    assert.ok(error, 'the merge diagnostic is rendered in its worker card');
+    assert.ok(error.textContent.includes(sha.slice(0, 10) + '…'));
+    assert.ok(!error.textContent.includes(sha), 'visible text uses the abbreviated SHA');
+    assert.ok(error.title.includes(sha), 'hover text preserves the complete diagnostic');
+    assert.ok(error.getAttribute('aria-label').includes(sha), 'assistive text preserves the complete diagnostic');
+    assert.match(styles, /\.worker\\{min-width:0;max-width:100%\\}/);
+    assert.match(styles, /\.worker p\\{min-width:0;max-width:100%;overflow-wrap:anywhere\\}/);
+  } finally {
+    window.close();
+  }
+});
+
 test('dashboard offers explicit window recovery only when the pin needs review', async () => {
   const { JSDOM } = require('jsdom');
   const html = fs.readFileSync(path.join(root, 'chat-dispatcher.html'), 'utf8');
