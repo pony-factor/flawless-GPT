@@ -7,8 +7,7 @@ const os = require("node:os");
 const http = require("node:http");
 const { chromium } = require("playwright");
 
-test("cached dashboard controls and highlights mount before the host page finishes loading", { timeout: 240000 }, async (t) => {
-  const checkpoint = label => console.log(`[dashboard-startup] ${label}`);
+test("cached dashboard controls and highlights mount before the host page finishes loading", { timeout: 120000 }, async (t) => {
   const root = path.resolve(__dirname, "..");
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "dashboard-startup-"));
   const extension = path.join(temporary, "extension");
@@ -143,7 +142,6 @@ test("cached dashboard controls and highlights mount before the host page finish
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert.ok(storageReady, `Dashboard fixture storage unavailable in ${worker.url()}`);
-    checkpoint("initial worker ready");
     await worker.evaluate(() => chrome.storage.local.set({
       showWootenLinkSearch: true, compactNewChatHeader: true, show2048Launcher: true,
       highlightedPages: [{ id: "saved", url: "https://example.com/", title: "Saved highlight" }],
@@ -160,7 +158,6 @@ test("cached dashboard controls and highlights mount before the host page finish
     await page.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "domcontentloaded" });
     const widget = page.locator("#github-repositories-for-chatgpt");
     await widget.getByText("Loading repositories…").waitFor({ state: "attached" });
-    checkpoint("dashboard loading state mounted");
     await page.waitForFunction(() => startupFrames.some(frame => frame.top !== undefined));
     const waitingFrames = await page.evaluate(() => startupFrames);
     assert.ok(waitingFrames.every(frame => !frame.headerVisible && !frame.canvasVisible), JSON.stringify(waitingFrames));
@@ -181,7 +178,6 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.equal(state.styled, "flex");
     assert.ok(state.imageHeight > 0 && state.imageHeight < 50);
     assert.equal(state.launcher, true);
-    checkpoint("initial dashboard state verified");
     // The real manifest and shared storage listener must hide only the native
     // plus trigger, including when ChatGPT replaces it after hydration.
     await page.evaluate(() => {
@@ -211,12 +207,10 @@ test("cached dashboard controls and highlights mount before the host page finish
     await worker.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: false }));
     await plus.waitFor({ state: "visible" });
     await fixture.evaluate(element => element.remove());
-    checkpoint("attachment visibility preference verified");
     const bulkMerge = page.locator(".ghrc-chat-dispatcher");
     assert.equal(await bulkMerge.count(), 1, "bulk merge stays enabled for existing users");
     assert.equal(await bulkMerge.getAttribute("aria-label"), "Bulk merge");
     assert.equal(await bulkMerge.getAttribute("title"), "Open Chat Dispatcher in a new tab");
-    checkpoint("bulk merge button mounted");
     const dispatcherArt = bulkMerge.locator("img.ghrc-dispatcher-art");
     assert.equal(await dispatcherArt.count(), 1);
     assert.equal(await dispatcherArt.getAttribute("alt"), "");
@@ -258,7 +252,6 @@ test("cached dashboard controls and highlights mount before the host page finish
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert.equal(openedDispatcher, true, "bulk merge requested the Chat Dispatcher");
-    checkpoint("bulk merge action verified");
     await worker.evaluate(() => chrome.storage.local.set({ showBulkMergeButton: false }));
     await bulkMerge.waitFor({ state: "detached" });
     assert.equal(await bulkMerge.count(), 0, "hiding the shortcut does not remove the dashboard");
@@ -303,7 +296,6 @@ test("cached dashboard controls and highlights mount before the host page finish
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert.ok(submittedUrl, "icon click submitted the search");
-    checkpoint("WootenLink search verified");
     assert.equal(new URL(submittedUrl).origin, "https://wooten.link");
     assert.equal(new URL(submittedUrl).searchParams.get("q"), "Sweetie Belle");
 
@@ -338,7 +330,6 @@ test("cached dashboard controls and highlights mount before the host page finish
       !document.documentElement.style.getPropertyValue("--ghrc-dashboard-link-light"));
     assert.deepEqual(await linkColors(), defaultColors);
     assert.deepEqual(errors, []);
-    checkpoint("initial dashboard interactions verified");
 
     const repoSearch = widget.locator(".ghrc-search input");
     const searchResults = widget.locator(".ghrc-search-results");
@@ -454,19 +445,15 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.deepEqual(errors, []);
 
     await page.route("https://wooten.link/", route => route.fulfill({ body: "WootenLink" }));
-    checkpoint("before WootenLink homepage navigation");
     await Promise.all([
       page.waitForURL("https://wooten.link/"),
       markLink.click(),
     ]);
-    checkpoint("WootenLink homepage navigation verified");
 
     // Restart Chromium with the same extension and profile, but a fresh
     // worker and page. The pin list must come from persistent storage.
     releaseStalledResponses();
-    checkpoint("before first browser context close");
     await context.close();
-    checkpoint("first browser context closed");
     context = await chromium.launchPersistentContext(path.join(temporary, "profile"), {
       executablePath: process.env.BROWSER_EXECUTABLE || "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       headless: true, args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
@@ -475,18 +462,22 @@ test("cached dashboard controls and highlights mount before the host page finish
     context.setDefaultNavigationTimeout(10000);
     const restartedWorker = context.serviceWorkers().find(isDashboardWorker)
       || await context.waitForEvent("serviceworker", { predicate: isDashboardWorker, timeout: 10000 });
-    checkpoint("restarted worker discovered");
+    // A service-worker target can appear before Chrome has exposed extension APIs.
+    let restartedStorageReady = false;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      restartedStorageReady = await restartedWorker.evaluate(() => Boolean(globalThis.chrome?.storage?.local));
+      if (restartedStorageReady) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.ok(restartedStorageReady, `Dashboard fixture storage unavailable after restart in ${restartedWorker.url()}`);
     await restartedWorker.evaluate(() => { globalThis.repositoriesReleased = true; });
-    checkpoint("restarted worker released");
     const restartedPage = await context.newPage();
     await restartedPage.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "domcontentloaded" });
-    checkpoint("restarted page loaded");
     const restartedWidget = restartedPage.locator("#github-repositories-for-chatgpt");
     await restartedWidget.locator(".ghrc-columns .ghrc-repository").waitFor();
     await restartedWidget.locator(".ghrc-search input").click();
     const restartedResults = restartedWidget.locator(".ghrc-search-results");
     await restartedResults.getByRole("button", { name: "Unpin missing/gone", exact: true }).waitFor();
-    checkpoint("persistent pins restored after browser restart");
     assert.deepEqual(await restartedResults.locator(".ghrc-repository-name").allTextContents(),
       ["another/second", "external/other", "external/project", "missing/gone"]);
   } finally {
