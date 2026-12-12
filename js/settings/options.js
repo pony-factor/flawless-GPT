@@ -11,6 +11,7 @@ const addTokenButton = document.getElementById("add-token");
 const githubAccountList = document.getElementById("github-accounts");
 const githubAccountTemplate = document.getElementById("github-account-template");
 const ownerGroupsPerPageInput = document.getElementById("owner-groups-per-page");
+const enableRepositoryDashboardInput = document.getElementById("enable-repository-dashboard");
 const showRepositorySearchInput = document.getElementById("show-repository-search");
 const searchShortcutUtils = globalThis.__ghrcRepositorySearchShortcut;
 const searchShortcutButton = document.getElementById("repository-search-shortcut");
@@ -443,6 +444,7 @@ async function loadSettings() {
     ownerOrder: DEFAULT_OWNER_ORDER,
     hiddenOwners: DEFAULT_HIDDEN_OWNERS,
     ownerGroupsPerPage: DEFAULT_OWNER_GROUPS_PER_PAGE,
+    hideRepositoryDashboard: false,
     showRepositorySearch: true,
     repositorySearchShortcut: searchShortcutUtils.DEFAULT,
     enableCustomRepositorySearch: false,
@@ -523,6 +525,7 @@ async function loadSettings() {
   renderPinnedRepositories(settings.pinnedRepositories);
   renderGithubAccounts(storedOwnerOrder, settings.hiddenOwners);
   ownerGroupsPerPageInput.value = normalizedOwnerGroupsPerPage(settings.ownerGroupsPerPage);
+  enableRepositoryDashboardInput.checked = !settings.hideRepositoryDashboard;
   showRepositorySearchInput.checked = Boolean(settings.showRepositorySearch);
   repositorySearchShortcut = searchShortcutUtils.normalize(settings.repositorySearchShortcut);
   renderRepositorySearchShortcut();
@@ -660,6 +663,7 @@ async function saveSettings() {
       ownerOrder: enteredOwnerOrder,
       hiddenOwners,
       ownerGroupsPerPage,
+      hideRepositoryDashboard: !enableRepositoryDashboardInput.checked,
       showRepositorySearch: showRepositorySearchInput.checked,
       repositorySearchShortcut: searchShortcutUtils.normalize(repositorySearchShortcut),
       enableCustomRepositorySearch: enableCustomRepositorySearchInput.checked,

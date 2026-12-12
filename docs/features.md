@@ -79,6 +79,8 @@ The dashboard appears on the ChatGPT new-chat page. Configure public GitHub acco
 
 Highlights fetch remote content to construct previews. HTTPS is included in the extension's host permissions; HTTP may need an additional site permission. A missing preview does not imply that a website is unavailable in a normal browser tab. Private repository visibility depends on the configured GitHub credentials.
 
+Use **Enable repository dashboard** in either settings menu to hide the grid, pins, highlights, and footer. **Show repository search bar** remains independent: turn it on for a standalone search bar, or turn both off to omit the widget and its repository startup requests. Changes apply to open tabs without disconnecting GitHub accounts.
+
 Account columns can be hidden or reordered. The repository search field and repository total have independent visibility controls. Custom repository overrides are opt-in and are verified against GitHub before saving; they do not change the normal account rankings. Private repositories have a visibility indicator. Unpinned ranking weights recent GitHub activity (60%), dashboard opening frequency (27%), and recency of dashboard use (13%); local usage history stays in the browser. See [ranking and pins](../README.md#ranking) for more details.
 
 **Open clipboard URL** opens recognized web or local `file:///` URLs in the current tab; otherwise, it searches the clipboard text using the browser's default search engine. Local files require the browser's Allow access to file URLs permission. The extension does not upload those files.

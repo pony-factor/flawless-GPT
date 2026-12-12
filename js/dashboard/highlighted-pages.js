@@ -86,7 +86,7 @@
   async function mount() {
     if (context?.active() === false) return;
     const widget = document.getElementById(WIDGET_ID);
-    if (!widget) {
+    if (!widget || widget.hasAttribute("data-ghrc-search-only")) {
       document.getElementById(SECTION_ID)?.remove();
       return;
     }
@@ -137,7 +137,7 @@
   const observer = new MutationObserver((mutations) => {
     const widget = document.getElementById(WIDGET_ID);
     const section = document.getElementById(SECTION_ID);
-    if (!widget) {
+    if (!widget || widget.hasAttribute("data-ghrc-search-only")) {
       section?.remove();
       return;
     }

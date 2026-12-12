@@ -98,10 +98,17 @@
         <section id="settings-panel-dashboard" class="standalone-settings-panel" role="tabpanel" aria-labelledby="settings-tab-dashboard" hidden>
         <fieldset class="standalone-first-fieldset" aria-label="Dashboard settings">
           <label class="preference">
+            <input id="enable-repository-dashboard" type="checkbox" checked />
+            <span>
+              <strong>Enable repository dashboard</strong>
+              <small>Shows repository columns, pins, and dashboard shortcuts. Repository search can stay enabled independently.</small>
+            </span>
+          </label>
+          <label class="preference">
             <input id="show-repository-search" type="checkbox" checked />
             <span>
               <strong>Show repository search bar</strong>
-              <small>Shows the repository search field in the dashboard header.</small>
+              <small>Shows repository search even when the dashboard is disabled.</small>
             </span>
           </label>
           <div class="repository-shortcut-setting">

@@ -443,6 +443,29 @@ test("cached dashboard controls and highlights mount before the host page finish
     await restartedResults.getByRole("button", { name: "Unpin missing/gone", exact: true }).waitFor();
     assert.deepEqual(await restartedResults.locator(".ghrc-repository-name").allTextContents(),
       ["another/second", "external/other", "external/project", "missing/gone"]);
+
+    await restartedWorker.evaluate(() => chrome.storage.local.set({ hideRepositoryDashboard: true, showRepositorySearch: true }));
+    await restartedWidget.locator(".ghrc-search input").waitFor();
+    await restartedPage.waitForFunction(() => {
+      const widget = document.querySelector("#github-repositories-for-chatgpt");
+      return widget?.hasAttribute("data-ghrc-search-only")
+        && !document.querySelector(".ghrc-columns, .ghrc-dashboard-footer, #ghrc-pinned-issues, #ghrc-highlighted-pages");
+    }, undefined, { timeout: 10000 }).catch(async error => {
+      const state = await restartedPage.evaluate(() => ({
+        widget: document.querySelector("#github-repositories-for-chatgpt")?.outerHTML.slice(0, 1200) || null,
+        columns: Boolean(document.querySelector(".ghrc-columns")),
+        dashboardFooter: Boolean(document.querySelector(".ghrc-dashboard-footer")),
+        pinnedIssues: Boolean(document.querySelector("#ghrc-pinned-issues")),
+        highlightedPages: Boolean(document.querySelector("#ghrc-highlighted-pages")),
+      }));
+      throw new Error(`Search-only dashboard did not settle: ${JSON.stringify(state)}; ${error.message}`);
+    });
+    await restartedWidget.locator(".ghrc-search input").fill("external/project");
+    await restartedWidget.locator(".ghrc-search-results").getByText("external/project", { exact: true }).waitFor();
+    await restartedWorker.evaluate(() => chrome.storage.local.set({ showRepositorySearch: false }));
+    await restartedWidget.waitFor({ state: "detached" });
+    await restartedWorker.evaluate(() => chrome.storage.local.set({ hideRepositoryDashboard: false, showRepositorySearch: true }));
+    await restartedWidget.locator(".ghrc-columns .ghrc-repository").waitFor();
   } finally {
     releaseStalledResponses();
     t.signal.removeEventListener("abort", abort);
