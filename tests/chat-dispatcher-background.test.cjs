@@ -1020,6 +1020,56 @@ test('busy or drafted chats are not closed during rotation', async t => {
 const SESSION_A = '11111111-1111-4111-8111-111111111111';
 const SESSION_B = '22222222-2222-4222-8222-222222222222';
 
+test('opening or refreshing an unused dispatcher does not persist a session', async t => {
+  const h = await harness(t);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { state } = await h.module.command({ type: 'state' }, SESSION_A);
+    assert.equal(state.tasks.length, 0);
+    const { sessions } = await h.module.command({ type: 'sessions' }, SESSION_A);
+    assert.deepEqual(Array.from(sessions, session => session.id), ['legacy']);
+  }
+  assert.equal(h.writes.length, 0);
+  assert.deepEqual(Array.from(await h.module.sessionIds()), ['legacy']);
+  assert.equal(h.sessionStorage['chatDispatcherState:' + SESSION_A], undefined);
+});
+
+test('old registry-only entries are deleted without blocking later real saves', async t => {
+  const h = await harness(t);
+  h.sessionStorage.chatDispatcherSessionIds = [SESSION_A];
+  h.sessionStorage['chatDispatcherPaused:' + SESSION_A] = true;
+  assert.deepEqual(Array.from(await h.module.listSessions(), session => session.id), ['legacy']);
+  assert.deepEqual(h.sessionStorage.chatDispatcherSessionIds, []);
+  assert.equal(h.sessionStorage['chatDispatcherPaused:' + SESSION_A], undefined);
+  assert.equal(h.sessionStorage.chatDispatcherDeletedSessionIds, undefined);
+  await h.module.command({ type: 'state' }, SESSION_A);
+  await h.module.command({ type: 'sessions' }, SESSION_A);
+  assert.deepEqual(h.sessionStorage.chatDispatcherSessionIds, []);
+  await assert.rejects(h.module.command({ type: 'import', repository: '', manifest: [] }, SESSION_B), /Enter owner/);
+  assert.equal(h.sessionStorage.chatDispatcherSessionIds.includes(SESSION_B), false);
+  await h.module.command({ type: 'preferences', workerLimit: 5 }, SESSION_A);
+  await h.module.command({ type: 'import', repository: 'example/project',
+    manifest: [{ id: 'first', prompt: 'Save a real task' }] }, SESSION_B);
+  assert.deepEqual(Array.from(await h.module.listSessions(), session => session.id), ['legacy', SESSION_A, SESSION_B]);
+  assert.equal((await h.module.readState(SESSION_A)).workerLimit, 5);
+  assert.equal((await h.module.readState(SESSION_B)).tasks[0].id, 'first');
+  assert.ok(h.writes.some(write => write.chatDispatcherSessionIds?.includes(SESSION_B)
+    && write['chatDispatcherState:' + SESSION_B] && write['chatDispatcherTasks:' + SESSION_B]));
+});
+
+test('empty registry cleanup preserves orphaned task data and saved sessions', async t => {
+  const h = await harness(t);
+  const orphan = '33333333-3333-4333-8333-333333333333';
+  const orphanTasks = [{ id: 'recover', prompt: 'Recover me', status: 'pending' }];
+  await h.module.command({ type: 'import', repository: 'example/project',
+    manifest: [{ id: 'saved', prompt: 'Keep me' }] }, SESSION_B);
+  h.sessionStorage.chatDispatcherSessionIds.push(SESSION_A, orphan);
+  h.sessionStorage['chatDispatcherTasks:' + orphan] = orphanTasks;
+  await h.module.listSessions();
+  assert.deepEqual(h.sessionStorage.chatDispatcherSessionIds, ['legacy', SESSION_B, orphan]);
+  assert.deepEqual(h.sessionStorage['chatDispatcherTasks:' + orphan], orphanTasks);
+  assert.equal((await h.module.readState(SESSION_B)).tasks[0].id, 'saved');
+});
+
 test('independent dispatchers retain separate task manifests and preferences', async t => {
   const h = await harness(t);
   await h.module.command({ type: 'import', repository: 'example/project',
@@ -1221,7 +1271,7 @@ test('deleting a paused session removes its data without touching other sessions
   assert.equal(h.sessionStorage['chatDispatcherState:' + SESSION_B], undefined);
   assert.equal(h.sessionStorage['chatDispatcherTasks:' + SESSION_B], undefined);
   assert.equal(h.sessionStorage['chatDispatcherPaused:' + SESSION_B], undefined);
-  assert.deepEqual(Array.from(await h.module.sessionIds()), ['legacy', SESSION_A]);
+  assert.deepEqual(Array.from(await h.module.sessionIds()), ['legacy']);
   assert.deepEqual(h.calls.map(({ id, type, enabled }) => ({ id, type, enabled })), [
     { id: 77, type: 'ghrc-chat-dispatcher:observe', enabled: false },
   ], 'only the deleted session observer is disconnected');
@@ -1239,6 +1289,6 @@ test('a paused legacy session can also be deleted', async t => {
   }, { id: 'test', url: 'chrome-extension://test/chat-dispatcher.html?session=' + SESSION_A }, resolve));
   assert.equal(result.ok, true);
   assert.equal(h.state(), undefined);
-  assert.deepEqual(Array.from(await h.module.sessionIds()), [SESSION_A]);
+  assert.deepEqual(Array.from(await h.module.sessionIds()), []);
   await assert.rejects(h.module.command({ type: 'state' }, 'legacy'), /deleted/);
 });
