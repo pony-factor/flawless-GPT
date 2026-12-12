@@ -467,6 +467,10 @@ test("cached dashboard controls and highlights mount before the host page finish
     });
     context.setDefaultTimeout(10000);
     context.setDefaultNavigationTimeout(10000);
+    // Keep the worker handle for the post-restart display-preference checks;
+    // the persisted fixture state releases its initial repository response.
+    const restartedWorker = context.serviceWorkers().find(isDashboardWorker)
+      || await context.waitForEvent("serviceworker", { predicate: isDashboardWorker, timeout: 10000 });
 
     const restartedPage = await context.newPage();
     await restartedPage.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "domcontentloaded" });
