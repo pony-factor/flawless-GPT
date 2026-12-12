@@ -125,15 +125,31 @@
           <label>GitHub accounts</label>
           <p class="help">Drag accounts to set their dashboard order. Turn off “Show on dashboard” to hide an account without disconnecting it; hidden accounts remain available to repository search.</p>
           <div id="github-accounts" class="github-accounts"></div>
+          <fieldset aria-label="GitHub page settings">
+            <label class="preference">
+              <input id="show-github-profile-shortcut" type="checkbox" />
+              <span>
+                <strong>Show profile avatar beside GitHub logo</strong>
+                <small>On GitHub, add your signed-in account avatar immediately to the left of the native logo. Click it to open your profile.</small>
+              </span>
+            </label>
+          </fieldset>
         </section>
 
         <section id="panel-dashboard" class="popup-panel" role="tabpanel" aria-labelledby="tab-dashboard" hidden>
           <fieldset class="popup-first-fieldset" aria-label="Dashboard settings">
             <label class="preference">
+              <input id="enable-repository-dashboard" type="checkbox" checked />
+              <span>
+                <strong>Enable repository dashboard</strong>
+                <small>Shows repository columns, pins, and dashboard shortcuts. Repository search can stay enabled independently.</small>
+              </span>
+            </label>
+            <label class="preference">
               <input id="show-repository-search" type="checkbox" checked />
               <span>
                 <strong>Show repository search bar</strong>
-                <small>Shows the repository search field in the dashboard header.</small>
+                <small>Shows repository search even when the dashboard is disabled.</small>
               </span>
             </label>
             <div class="repository-shortcut-setting">
@@ -165,6 +181,9 @@
               <small>Shows the sorting-icon shortcut to Chat Dispatcher in the repository dashboard header.</small>
             </span>
           </label>
+          <label for="chat-dispatcher-project-url">Chat Dispatcher Project (optional)</label>
+          <input id="chat-dispatcher-project-url" type="url" placeholder="https://chatgpt.com/g/g-p-…/project" aria-describedby="chat-dispatcher-project-help" autocomplete="off" spellcheck="false" />
+          <p id="chat-dispatcher-project-help" class="help">Paste an existing ChatGPT Project's URL for new worker pools and their replacement chats. Leave blank for ordinary chats. Existing pools keep their original destination.</p>
             <label class="preference">
               <input id="show-wooten-link-search" type="checkbox" />
               <span>
@@ -222,7 +241,7 @@
           </fieldset>
           <fieldset id="pinned-issues-settings">
           <legend>Pinned issues &amp; PRs</legend>
-          <p class="help">Pin GitHub issues and pull requests below repositories and above Highlights. Give them optional labels, reorder, or remove. Links are stored locally; metadata is not fetched.</p>
+          <p class="help">Pin GitHub issues and pull requests below repositories. Use the GitHub title or enter a custom label.</p>
           <div class="pinned-issue-add">
             <input id="pinned-issue-url" type="url" inputmode="url" spellcheck="false" placeholder="https://github.com/owner/repo/issues/123" aria-label="GitHub issue or pull request URL" />
             <button id="add-pinned-issue" class="secondary" type="button">Pin link</button>
@@ -352,6 +371,20 @@
               </span>
             </label>
             <label class="preference">
+              <input id="monthly-chat-projects" type="checkbox" />
+              <span>
+                <strong>Monthly chat projects</strong>
+                <small>Move new ordinary chats to a private monthly project after the first reply, without changing the new-chat page or redirecting the conversation.</small>
+              </span>
+            </label>
+            <label class="preference">
+              <input id="ludicrous-mode" type="checkbox" />
+              <span>
+                <strong>Ludicrous Mode</strong>
+                <small>Skip Flawless's PR request confirmation. Clicking the PR button immediately starts sharing the conversation; anyone with its public link can view it.</small>
+              </span>
+            </label>
+            <label class="preference">
               <input id="preserve-scroll-position-on-send" type="checkbox" />
               <span>
                 <strong>Keep scroll position when sending</strong>
@@ -366,6 +399,13 @@
               <span>
                 <strong>Block voice popups</strong>
                 <small>Hides banners and popups promoting voice mode, including “Try voice.”</small>
+              </span>
+            </label>
+            <label class="preference">
+              <input id="hide-attachment-button" type="checkbox" />
+              <span>
+                <strong>Hide attachment (+) button</strong>
+                <small>Hides the Add files and more menu button. Drag-and-drop and clipboard attachments remain available.</small>
               </span>
             </label>
             <label class="preference">
@@ -516,6 +556,13 @@
               <span>
                 <strong>Hide upgrade promotions</strong>
                 <small>Hides ChatGPT subscription upsell cards, including the Astra “Upgrade to Pro” banner, without hiding chat messages or plan controls. ON by default.</small>
+              </span>
+            </label>
+            <label class="preference">
+              <input id="hide-composer-banners" type="checkbox" />
+              <span>
+                <strong>Hide banners above the chat input</strong>
+                <small>Hides notice banners directly above the ChatGPT composer.</small>
               </span>
             </label>
             <label class="preference">
@@ -678,6 +725,7 @@
     <script src="js/settings/context.js"></script>
     <script src="js/github/token-vault.js"></script>
     <script src="js/dashboard/repository-search-shortcut.js"></script>
+    <script src="js/dispatcher/core.js"></script>
     <script src="js/settings/options.js"></script>
     <script src="js/settings/spellcheck-launcher-image.js"></script>
     <script src="js/dashboard/pinned-issues-model.js"></script>

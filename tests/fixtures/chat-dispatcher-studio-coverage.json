@@ -62,7 +62,7 @@
   {
     "legacy": "merge follow-up is sent at most once and never advances new work itself",
     "sourceSuite": "background",
-    "active": "merge follow-up is sent at most once and never advances new work itself",
+    "active": "unfinished merge follow-ups resume the same task after persisted backoff",
     "activeSuite": "background"
   },
   {

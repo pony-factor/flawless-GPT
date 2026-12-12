@@ -11,11 +11,84 @@ function fixture() {
   let now = 10000;
   w.Date.now = () => now;
   w.Element.prototype.getClientRects = function () { return this.hidden || this.style.display === 'none' ? [] : [{ width: 100, height: 30 }]; };
-  w.chrome = { runtime: { id: 'test', onMessage: { addListener() {} }, sendMessage: () => Promise.resolve() } };
+  let onMessage;
+  let mutationCallback;
+  let wakeCallback;
+  let waking = false;
+  const nativeTimeout = w.setTimeout.bind(w);
+  const nativeClearTimeout = w.clearTimeout.bind(w);
+  w.MutationObserver = class {
+    constructor(callback) { mutationCallback = callback; }
+    observe() {}
+    disconnect() { mutationCallback = undefined; }
+  };
+  w.setTimeout = (callback, delay, ...args) => {
+    if (waking) { wakeCallback = callback; return -1; }
+    return nativeTimeout(callback, delay, ...args);
+  };
+  w.clearTimeout = id => { if (id === -1) wakeCallback = undefined; else nativeClearTimeout(id); };
+  w.chrome = { runtime: { id: 'test', getManifest: () => ({}), onMessage: { addListener(listener) { onMessage = listener; }, removeListener() {} }, sendMessage: () => Promise.resolve() } };
   w.eval(source);
   const adapter = w.__ghrcChatDispatcherAdapter;
   adapter.snapshot(); now += 1600;
-  return { dom, w, adapter, advance: amount => { now += amount; } };
+  return { dom, w, adapter, advance: amount => { now += amount; },
+    wake() {
+      onMessage({ type: 'ghrc-chat-dispatcher:observe', enabled: true }, { id: 'test' }, () => {});
+      waking = true;
+      try { mutationCallback(); } finally { waking = false; }
+      now += 5000;
+      const callback = wakeCallback;
+      wakeCallback = undefined;
+      callback();
+    },
+  };
+}
+
+test('observer stability sample blocks prepare until the changed reply settles', async () => {
+  const { dom, w, adapter, advance, wake } = fixture();
+  try {
+    // jsdom does not implement innerText consistently; mirror browser reply text.
+    const reply = w.document.querySelector('[data-message-author-role="assistant"]');
+    Object.defineProperty(reply, 'innerText', { get: () => reply.textContent });
+    adapter.snapshot();
+    advance(1500);
+    reply.querySelector('p').textContent = 'Updated completion';
+    wake();
+    const observed = adapter.snapshot();
+    assert.equal(adapter.idle(observed), false);
+    assert.equal((await adapter.prepare({ nonce: 'too-early', signature: observed.signature, prompt: 'Next task' })).ok, false);
+    assert.equal(w.document.querySelector('textarea').value, '');
+    advance(1500);
+    assert.equal((await adapter.prepare({ nonce: 'settled', signature: adapter.snapshot().signature, prompt: 'Next task' })).ok, true);
+  } finally { dom.window.close(); }
+});
+
+for (const [name, mutate] of [
+  ['streaming restarts', w => w.document.querySelector('#assistant-turn p').setAttribute('aria-busy', 'true')],
+  ['reply changes', w => { w.document.querySelector('#assistant-turn p').textContent = 'Changed'; }],
+  ['draft changes', w => { w.document.querySelector('textarea').value = 'Edited draft'; }],
+  ['attachment appears', w => { const button = w.document.createElement('button'); button.setAttribute('aria-label', 'Remove attachment'); w.document.querySelector('form').append(button); }],
+  ['native Send becomes Stop', w => { const button = w.document.querySelector('[data-testid="send-button"]'); button.setAttribute('data-testid', 'stop-button'); button.setAttribute('aria-label', 'Stop'); }],
+]) {
+  test('final commit remains blocked after observer wake when ' + name, async () => {
+    const { dom, w, adapter, advance, wake } = fixture();
+    try {
+      const reply = w.document.querySelector('[data-message-author-role="assistant"]');
+      Object.defineProperty(reply, 'innerText', { get: () => reply.textContent });
+      adapter.snapshot();
+      advance(1500);
+      const nonce = 'wake-guard';
+      const prompt = 'Next task';
+      let clicks = 0;
+      w.document.querySelector('[data-testid="send-button"]').addEventListener('click', event => { event.preventDefault(); clicks++; });
+      assert.equal((await adapter.prepare({ nonce, signature: adapter.snapshot().signature, prompt })).ok, true);
+      mutate(w);
+      wake();
+      assert.equal((await adapter.commit({ nonce })).ok, false);
+      assert.equal(clicks, 0);
+      assert.equal(w.document.querySelector('textarea').value, name === 'draft changes' ? 'Edited draft' : prompt);
+    } finally { dom.window.close(); }
+  });
 }
 
 test('a missing Stop button does not imply completion while thinking', () => {
@@ -94,6 +167,25 @@ test('draft replacement still refuses attachments and shared composer context', 
   assert.equal((await adapter.prepare({ nonce: 'n', signature: observed.signature, prompt: 'Next task', replaceDraft: true })).ok, false);
   assert.equal(input.value, 'Do not lose this');
   dom.window.close();
+});
+
+test('expired preparation cannot send and retains its nonce for manual review', async () => {
+  const { dom, w, adapter, advance } = fixture();
+  try {
+    const nonce = 'expired-preparation';
+    const prompt = 'Prepared work';
+    const input = w.document.querySelector('textarea');
+    let clicks = 0;
+    w.document.querySelector('[data-testid="send-button"]').addEventListener('click', () => { clicks++; });
+    assert.equal((await adapter.prepare({ nonce, signature: adapter.snapshot().signature, prompt })).ok, true);
+    advance(15001);
+    adapter.snapshot();
+    assert.equal((await adapter.commit({ nonce })).ok, false);
+    assert.equal(adapter.review({ nonce: 'different', decision: 'not-sent' }).ok, false);
+    assert.equal(adapter.review({ nonce, decision: 'not-sent' }).ok, true);
+    assert.equal(input.value, prompt);
+    assert.equal(clicks, 0);
+  } finally { dom.window.close(); }
 });
 
 test('an edited replacement prompt cannot be sent automatically', async () => {
@@ -235,11 +327,55 @@ test('Flawless pending submissions and composer context are honored without enqu
   dom.window.close();
 });
 
-test('a hidden native Send returned by a shared helper is rejected', () => {
+test('a hidden native Send is rejected', () => {
   const { dom, w, adapter } = fixture();
   const send = w.document.querySelector('[data-testid="send-button"]'); send.hidden = true;
-  w.__ghrcMessageQueue = { findNativeSend: () => send };
   assert.equal(adapter.nativeSend(w.document.querySelector('textarea')), undefined);
+  dom.window.close();
+});
+
+test('a fresh worker waits for the homepage startup mask to clear', async () => {
+  const { dom, w, adapter, advance } = fixture();
+  dom.reconfigure({ url: 'https://chatgpt.com/' });
+  w.document.querySelector('main').replaceChildren();
+  const root = w.document.documentElement;
+  root.setAttribute('data-ghrc-homepage-booting', 'true');
+  const input = w.document.querySelector('textarea');
+  adapter.snapshot();
+  advance(1600);
+  const message = { nonce: 'boot', signature: adapter.snapshot().signature, prompt: 'Next task' };
+  assert.equal((await adapter.prepare(message)).ok, false);
+  assert.equal(input.value, '');
+  root.removeAttribute('data-ghrc-homepage-booting');
+  assert.equal((await adapter.prepare(message)).ok, true);
+  dom.window.close();
+});
+
+test('the home composer waits for its label-only Send to become enabled', async () => {
+  const { dom, w, adapter, advance } = fixture();
+  dom.reconfigure({ url: 'https://chatgpt.com/' });
+  w.document.querySelector('main').replaceChildren();
+  const form = w.document.querySelector('form');
+  const stale = form.querySelector('button');
+  stale.disabled = true;
+  const send = w.document.createElement('button');
+  send.type = 'submit';
+  send.setAttribute('aria-label', 'Send');
+  send.disabled = true;
+  form.insertAdjacentHTML('beforeend', '<button type="submit" aria-label="Send clipboard or queue as prompt"></button>');
+  form.append(send);
+  let clicks = 0;
+  send.addEventListener('click', event => { event.preventDefault(); clicks++; });
+  adapter.snapshot();
+  advance(1600);
+  assert.equal(adapter.nativeSend(form.querySelector('textarea')), undefined);
+  const preparing = adapter.prepare({ nonce: 'home', signature: adapter.snapshot().signature, prompt: 'Next task' });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(clicks, 0);
+  send.disabled = false;
+  assert.equal((await preparing).ok, true);
+  assert.equal((await adapter.commit({ nonce: 'home' })).pendingIdentity, true);
+  assert.equal(clicks, 1);
   dom.window.close();
 });
 
@@ -295,5 +431,19 @@ test('Work replies without a rendered user prompt require assistant completion',
   assert.equal(adapter.idle(adapter.snapshot()), true);
   assistant.querySelector('button').remove();
   assert.equal(adapter.idle(adapter.snapshot()), false);
+  dom.window.close();
+});
+
+test('an empty Project page is a fresh worker but its conversation page is not', () => {
+  const { dom, w, adapter, advance } = fixture();
+  const home = 'https://chatgpt.com/g/g-p-' + 'a'.repeat(32) + '-project/project';
+  dom.reconfigure({ url: home });
+  w.document.querySelector('main').replaceChildren();
+  adapter.snapshot();
+  advance(1600);
+  assert.equal(adapter.snapshot().fresh, true);
+  assert.equal(adapter.idle(adapter.snapshot()), true);
+  dom.reconfigure({ url: home.replace(/\/project$/, '/c/thread-1') });
+  assert.equal(adapter.snapshot().fresh, false);
   dom.window.close();
 });

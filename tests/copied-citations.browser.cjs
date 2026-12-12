@@ -128,5 +128,36 @@ test('response Copy preserves all citation destinations in text and HTML and sta
     assert.match(headers['text/plain'], /\n- \[Scooch\]/);
     assert.match(headers['text/html'], /<h3><a href="https:\/\/scooch.example\/wingmate">Scooch Wingmate<\/a><\/h3>/);
     assert.equal((headers['text/html'].match(/<li><a /g) || []).length, 3);
+    await page.evaluate(() => {
+      const markdown = '| CI run | Source |\n| --- | --- |\n| First run | [Job details](https://ci.example/job) |';
+      document.querySelector('[data-message-author-role]').insertAdjacentHTML(
+        'beforeend', '<table><tr><th>CI run</th><th>Source</th></tr></table>',
+      );
+      window.addEventListener('copy', event => {
+        event.clipboardData.setData('text/html', '<table><tr><td><p>CI run</p></td></tr></table>');
+        event.clipboardData.setData('text/plain', markdown + '\n\nCheck the source.&#x20;\n\n'
+          + '[image](https://www.google.com/s2/favicons?domain=scooch.example\\&sz=32)\n\n'
+          + 'Scooch\n+2\n\n&#x20;Next paragraph.');
+        writes.push(event.clipboardData.types.map(type => [type, event.clipboardData.getData(type)]));
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }, { capture: true, once: true });
+      document.querySelector('[data-testid="copy-turn-btn"]').onclick = () => document.execCommand('copy');
+    });
+    await page.locator('[data-testid="copy-turn-btn"]').click();
+    const nativeTable = await page.evaluate(() => writes[6]);
+    assert.deepEqual(nativeTable, [['text/plain', [
+      '| CI run | Source |',
+      '| --- | --- |',
+      '| First run | [Job details](https://ci.example/job) |',
+      '',
+      'Check the source.',
+      '',
+      '- [Scooch](https://scooch.example/moneymate)',
+      '- [scooch.example](https://scooch.example/drop)',
+      '- [amazon.example](https://amazon.example/listing)',
+      '',
+      'Next paragraph.',
+    ].join('\n')]]);
   } finally { await browser.close(); }
 });

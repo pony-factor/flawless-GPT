@@ -7,7 +7,7 @@ const os = require("node:os");
 const http = require("node:http");
 const { chromium } = require("playwright");
 
-test("cached dashboard controls and highlights mount before the host page finishes loading", async () => {
+test("cached dashboard controls and highlights mount before the host page finishes loading", { timeout: 120000 }, async (t) => {
   const root = path.resolve(__dirname, "..");
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "dashboard-startup-"));
   const extension = path.join(temporary, "extension");
@@ -33,30 +33,59 @@ test("cached dashboard controls and highlights mount before the host page finish
     web_accessible_resources: [{ resources: ["artwork/*"], matches: ["http://127.0.0.1/*"] }],
   }));
   fs.writeFileSync(path.join(extension, workerScript), `
+    const restartState = chrome.storage.local.get({ repositoriesReleasedOnRestart: false })
+      .then(({ repositoriesReleasedOnRestart }) => {
+        if (repositoriesReleasedOnRestart) globalThis.repositoriesReleased = true;
+      });
     chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (message.type === "load-repositories") {
-        const respond = () => reply({ok:true,mode:"public",ownerOrder:["octo"],repositories:[{name:"example",fullName:"octo/example",url:"https://github.com/octo/example",pushedAt:new Date().toISOString(),owner:{login:"octo",type:"User",displayName:"Octo",avatarUrl:""}}]});
-        if (globalThis.repositoriesReleased) {
-          respond();
-          return;
-        }
-        globalThis.releaseRepositories = () => {
-          globalThis.repositoriesReleased = true;
-          respond();
+        const respond = async () => {
+          const { ownerOrder, fixtureMetadataUnavailable } = await chrome.storage.local.get({
+            ownerOrder: ["octo"], fixtureMetadataUnavailable: false,
+          });
+          const repository = (owner, name, type) => ({
+            name, fullName: owner + "/" + name, url: "https://github.com/" + owner + "/" + name,
+            pushedAt: new Date().toISOString(), owner: {login: owner, type, displayName: owner, avatarUrl: ""},
+          });
+          const local = repository("octo", "example", "User");
+          const external = repository("external", "project", "Organization");
+          const other = repository("external", "other", "Organization");
+          const second = repository("another", "second", "Organization");
+          reply({ok:true,mode:"public",ownerOrder,
+            repositories:ownerOrder.includes("external") ? [local,other] : [local],
+            searchRepositories:fixtureMetadataUnavailable ? [local,other,second] : [local,external,other,second]});
         };
+        void restartState.then(() => {
+          if (globalThis.repositoriesReleased) {
+            void respond();
+            return;
+          }
+          globalThis.releaseRepositories = () => {
+            globalThis.repositoriesReleased = true;
+            void respond();
+          };
+        }).catch(error => reply({ok:false,error:String(error)}));
         return true;
       }
       else {
         if (message.type === "open-wooten-link") globalThis.wootenSearchUrl = message.url;
-        if (message.type === "open-chat-dispatcher") globalThis.openedDispatcher = true;
+        if (message.type === "open-chat-dispatcher") globalThis.openedDispatcher = message.sameTab === true;
         reply({ok:true});
       }
     });
   `);
-  let stalledResponse;
-  let markupTimer;
+  const stalledResponses = new Set();
+  const markupTimers = new Set();
+  const releaseStalledResponses = () => {
+    for (const response of stalledResponses) response.end();
+    stalledResponses.clear();
+  };
   const server = http.createServer((request, response) => {
-    if (request.url === "/slow.png") { stalledResponse = response; return; }
+    if (request.url === "/slow.png") {
+      stalledResponses.add(response);
+      response.once("close", () => stalledResponses.delete(response));
+      return;
+    }
     response.writeHead(200, { "content-type": "text/html" });
     response.write(`<style>body{margin:0}.group\\/home-composer-layout{display:flex;flex-direction:column;min-height:100vh;justify-content:center}</style>
       <header>ChatGPT</header><main><div class="group/home-composer-layout"><div class="home-composer-anchor">Welcome</div>
@@ -76,15 +105,33 @@ test("cached dashboard controls and highlights mount before the host page finish
         }
         requestAnimationFrame(sample);
       </script>`);
-    markupTimer = setTimeout(() => response.end('<form><div id="prompt-textarea" contenteditable="true"></div><button type="button">Send</button></form></div><img src="/slow.png"></main>'), 300);
+    const timer = setTimeout(() => {
+      markupTimers.delete(timer);
+      response.end('<form><div id="prompt-textarea" contenteditable="true"></div><button type="button">Send</button></form></div><img src="/slow.png"></main>');
+    }, 300);
+    markupTimers.add(timer);
+    response.once("close", () => {
+      clearTimeout(timer);
+      markupTimers.delete(timer);
+    });
   });
   let context;
+  // An aborted test must release pending HTTP requests even if a browser call hangs.
+  const abort = () => {
+    for (const timer of markupTimers) clearTimeout(timer);
+    releaseStalledResponses();
+    server.closeAllConnections();
+    void context?.close().catch(() => {});
+  };
+  t.signal.addEventListener("abort", abort, { once: true });
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     context = await chromium.launchPersistentContext(path.join(temporary, "profile"), {
       executablePath: process.env.BROWSER_EXECUTABLE || "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       headless: true, args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
     });
+    context.setDefaultTimeout(10000);
+    context.setDefaultNavigationTimeout(10000);
     // Chromium can expose unrelated service workers in a persistent context.
     // Select this fixture explicitly before touching extension-only APIs.
     const isDashboardWorker = candidate => {
@@ -122,7 +169,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.ok(waitingFrames.every(frame => !frame.headerVisible && !frame.canvasVisible), JSON.stringify(waitingFrames));
     await worker.evaluate(() => globalThis.releaseRepositories());
     await widget.locator(".ghrc-repository").waitFor({ state: "visible" });
-    await page.waitForFunction(() => document.querySelector(".ghrc-youtube-search") && document.querySelector("#ghrc-highlighted-pages"), { timeout: 2000 });
+    await page.waitForFunction(() => document.querySelector(".ghrc-youtube-search") && document.querySelector("#ghrc-highlighted-pages"), undefined, { timeout: 2000 });
     const state = await page.evaluate(() => ({
       ready: document.readyState,
       repositories: document.querySelectorAll(".ghrc-repository").length,
@@ -137,10 +184,39 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.equal(state.styled, "flex");
     assert.ok(state.imageHeight > 0 && state.imageHeight < 50);
     assert.equal(state.launcher, true);
+    // The real manifest and shared storage listener must hide only the native
+    // plus trigger, including when ChatGPT replaces it after hydration.
+    await page.evaluate(() => {
+      const fixture = document.createElement("div");
+      fixture.id = "attachment-visibility-fixture";
+      fixture.innerHTML = '<button type="button" data-testid="composer-plus-btn">+</button><input type="file"><button type="button" aria-label="Remove attachment">Remove</button>';
+      document.querySelector("form").append(fixture);
+    });
+    const fixture = page.locator("#attachment-visibility-fixture");
+    const plus = fixture.locator("button").first();
+    const upload = fixture.locator('input[type="file"]');
+    const remove = fixture.getByRole("button", { name: "Remove attachment" });
+    await plus.waitFor({ state: "visible" });
+    await worker.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: true }));
+    await plus.waitFor({ state: "hidden" });
+    assert.equal(await plus.count(), 1);
+    assert.equal(await upload.isEnabled(), true);
+    assert.equal(await upload.isVisible(), true);
+    assert.equal(await remove.isVisible(), true);
+    await plus.evaluate(button => {
+      const replacement = button.cloneNode(true);
+      replacement.removeAttribute("data-testid");
+      replacement.setAttribute("data-composer-navigation-target", "add-context");
+      button.replaceWith(replacement);
+    });
+    await plus.waitFor({ state: "hidden" });
+    await worker.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: false }));
+    await plus.waitFor({ state: "visible" });
+    await fixture.evaluate(element => element.remove());
     const bulkMerge = page.locator(".ghrc-chat-dispatcher");
     assert.equal(await bulkMerge.count(), 1, "bulk merge stays enabled for existing users");
     assert.equal(await bulkMerge.getAttribute("aria-label"), "Bulk merge");
-    assert.equal(await bulkMerge.getAttribute("title"), "Open Chat Dispatcher in a new tab");
+    assert.equal(await bulkMerge.getAttribute("title"), "Open Chat Dispatcher in this tab");
     const dispatcherArt = bulkMerge.locator("img.ghrc-dispatcher-art");
     assert.equal(await dispatcherArt.count(), 1);
     assert.equal(await dispatcherArt.getAttribute("alt"), "");
@@ -150,12 +226,28 @@ test("cached dashboard controls and highlights mount before the host page finish
       const image = document.querySelector(".ghrc-dispatcher-art");
       return image?.complete && image.naturalWidth > 0;
     });
-    const iconBounds = await dispatcherArt.boundingBox();
-    const buttonBounds = await bulkMerge.boundingBox();
-    assert.ok(iconBounds && buttonBounds && iconBounds.width > 0 && iconBounds.height > 0);
-    assert.ok(iconBounds.x >= buttonBounds.x && iconBounds.y >= buttonBounds.y &&
-      iconBounds.x + iconBounds.width <= buttonBounds.x + buttonBounds.width &&
-      iconBounds.y + iconBounds.height <= buttonBounds.y + buttonBounds.height);
+    const desktopViewport = page.viewportSize();
+    for (const viewport of [desktopViewport, { width: 390, height: 800 }]) {
+      await page.setViewportSize(viewport);
+      const corner = await bulkMerge.evaluate(button => {
+        const panel = button.closest("#github-repositories-for-chatgpt").getBoundingClientRect();
+        const image = button.querySelector("img");
+        const bounds = button.getBoundingClientRect();
+        const search = button.closest(".ghrc-toolbar").nextElementSibling.getBoundingClientRect();
+        return {
+          edgeGap: [bounds.top - panel.top, panel.right - bounds.right],
+          fillsButton: image.getBoundingClientRect().width === bounds.width &&
+            image.getBoundingClientRect().height === bounds.height,
+          objectFit: getComputedStyle(image).objectFit,
+          clippedCorner: !button.contains(document.elementFromPoint(bounds.right - 1, bounds.top + 1)),
+          searchIsClear: search.right <= bounds.left || search.top >= bounds.bottom,
+        };
+      });
+      assert.deepEqual(corner, {
+        edgeGap: [1, 1], fillsButton: true, objectFit: "cover", clippedCorner: true, searchIsClear: true,
+      });
+    }
+    await page.setViewportSize(desktopViewport);
     assert.equal(await bulkMerge.innerText(), "", "button is icon-only");
     await bulkMerge.click();
     // The click dispatches an asynchronous message to the extension worker.
@@ -165,7 +257,7 @@ test("cached dashboard controls and highlights mount before the host page finish
       if (openedDispatcher) break;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    assert.equal(openedDispatcher, true, "bulk merge requested the Chat Dispatcher");
+    assert.equal(openedDispatcher, true, "bulk merge requested the Chat Dispatcher in the current tab");
     await worker.evaluate(() => chrome.storage.local.set({ showBulkMergeButton: false }));
     await bulkMerge.waitFor({ state: "detached" });
     assert.equal(await bulkMerge.count(), 0, "hiding the shortcut does not remove the dashboard");
@@ -245,16 +337,186 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.deepEqual(await linkColors(), defaultColors);
     assert.deepEqual(errors, []);
 
+    const repoSearch = widget.locator(".ghrc-search input");
+    const searchResults = widget.locator(".ghrc-search-results");
+    const externalPin = searchResults.getByRole("button", { name: "Pin external/project", exact: true });
+    await repoSearch.fill("external/project");
+    await externalPin.click();
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    await repoSearch.press("Escape");
+    await searchResults.waitFor({ state: "hidden" });
+    await repoSearch.click();
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    assert.equal(await repoSearch.inputValue(), "");
+    assert.equal(await searchResults.locator(".ghrc-repository").count(), 1);
+    assert.equal(await widget.locator(".ghrc-owner-column").count(), 1);
+    await repoSearch.press("Escape");
+    await searchResults.waitFor({ state: "hidden" });
+    await worker.evaluate(async () => {
+      await chrome.storage.local.set({ ownerOrder: ["octo", "external"] });
+    });
+    const externalColumn = widget.locator('.ghrc-owner-column[aria-label="external repositories"]');
+    await externalColumn.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    await repoSearch.click();
+    await searchResults.waitFor({ state: "hidden" });
+    await repoSearch.fill("external/project");
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    await repoSearch.press("Escape");
+
+    // Removing a column returns its saved pins to empty search, including
+    // when search is already focused and the dashboard is rebuilt.
+    await repoSearch.click();
+    await worker.evaluate(() => chrome.storage.local.set({ ownerOrder: ["octo"] }));
+    await externalColumn.waitFor({ state: "detached" });
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    assert.equal(await repoSearch.inputValue(), "");
+    await repoSearch.press("Escape");
+    await searchResults.waitFor({ state: "hidden" });
+
+    // The configured shortcut has the same behavior as a mouse click.
+    await worker.evaluate(() => chrome.storage.local.set({
+      repositorySearchShortcut: { key: "k", ctrl: true, shift: true },
+    }));
+    await widget.locator(".ghrc-search kbd").filter({ hasText: "Ctrl+Shift+K" }).waitFor();
+    await page.keyboard.press("Control+Shift+K");
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    assert.equal(await repoSearch.inputValue(), "");
+    assert.equal(await repoSearch.evaluate(input => input === document.activeElement), true);
+
+    // A real mouse click must reach the repository link, not be swallowed by
+    // empty-search dismissal. Prevent navigation only after observing the click.
+    const externalLink = searchResults.locator('a.ghrc-repository-link[href="https://github.com/external/project"]');
+    await externalLink.evaluate(link => link.addEventListener("click", event => {
+      event.preventDefault();
+      link.dataset.testClicked = "true";
+    }, { once: true }));
+    await externalLink.click();
+    assert.equal(await externalLink.getAttribute("data-test-clicked"), "true");
+    assert.equal(await searchResults.isVisible(), true);
+
+    // Unpinning the last result hides the empty list but keeps search usable.
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).click();
+    await searchResults.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => {
+      const input = document.querySelector(".ghrc-search input");
+      return input && document.activeElement === input;
+    });
+    assert.deepEqual(await worker.evaluate(async () => (await chrome.storage.local.get("pinnedRepositories")).pinnedRepositories), []);
+    await repoSearch.fill("external/project");
+    await externalPin.click();
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    await repoSearch.press("Escape");
+
+    // Pins from multiple owners are grouped in saved order; each owner keeps
+    // its own pin order. Duplicate interaction/custom results are collapsed.
+    await worker.evaluate(() => chrome.storage.local.set({
+      pinnedRepositories: ["another/second", "external/other", "external/project", "missing/gone"],
+      enableCustomRepositorySearch: true,
+      customRepositorySearchOverrides: [{
+        name: "project", fullName: "EXTERNAL/PROJECT", url: "https://github.com/external/project",
+        owner: { login: "external", type: "Organization" },
+      }],
+    }));
+    await widget.locator(".ghrc-search-override-toggle").waitFor();
+    await repoSearch.click();
+    await searchResults.getByRole("button", { name: "Unpin missing/gone", exact: true }).waitFor();
+    await searchResults.locator(".ghrc-search-category").last().waitFor();
+    assert.deepEqual(await searchResults.locator(".ghrc-search-category").evaluateAll(categories =>
+      categories.map(category => category.querySelector(".ghrc-search-category-heading").textContent)), ["another", "external", "missing"]);
+    assert.deepEqual(await searchResults.locator(".ghrc-repository-name").allTextContents(),
+      ["another/second", "external/other", "external/project", "missing/gone"]);
+    assert.equal(await searchResults.locator('a.ghrc-repository-link[href="https://github.com/missing/gone"]').count(), 1);
+    await repoSearch.fill("external/project");
+    assert.deepEqual(await searchResults.locator(".ghrc-repository-name").allTextContents(), ["external/project"]);
+    await repoSearch.press("Escape");
+    // Simulate missing metadata after a refresh, without removing the saved pin.
+    await worker.evaluate(() => chrome.storage.local.set({
+      fixtureMetadataUnavailable: true, enableCustomRepositorySearch: false,
+    }));
+    await widget.locator(".ghrc-search-override-toggle").waitFor({ state: "detached" });
+    await repoSearch.click();
+    await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
+    assert.equal(await externalLink.getAttribute("href"), "https://github.com/external/project");
+    await repoSearch.press("Escape");
+
+    // A page reload must not discard the saved external pins.
+    releaseStalledResponses();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await widget.locator(".ghrc-columns .ghrc-repository").waitFor();
+    await repoSearch.click();
+    await searchResults.getByRole("button", { name: "Unpin missing/gone", exact: true }).waitFor();
+    assert.deepEqual(await searchResults.locator(".ghrc-repository-name").allTextContents(),
+      ["another/second", "external/other", "external/project", "missing/gone"]);
+    await repoSearch.press("Escape");
+    assert.deepEqual(errors, []);
+
+    await worker.evaluate(() => chrome.storage.local.set({ repositoriesReleasedOnRestart: true }));
     await page.route("https://wooten.link/", route => route.fulfill({ body: "WootenLink" }));
     await Promise.all([
       page.waitForURL("https://wooten.link/"),
       markLink.click(),
     ]);
+
+    // Restart Chromium with the same extension and profile, but a fresh
+    // worker and page. The pin list must come from persistent storage.
+    releaseStalledResponses();
+    await context.close();
+    context = await chromium.launchPersistentContext(path.join(temporary, "profile"), {
+      executablePath: process.env.BROWSER_EXECUTABLE || "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+      headless: true, args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+    });
+    context.setDefaultTimeout(10000);
+    context.setDefaultNavigationTimeout(10000);
+    // Keep the worker handle for the post-restart display-preference checks;
+    // the persisted fixture state releases its initial repository response.
+    const restartedWorker = context.serviceWorkers().find(isDashboardWorker)
+      || await context.waitForEvent("serviceworker", { predicate: isDashboardWorker, timeout: 10000 });
+
+    const restartedPage = await context.newPage();
+    await restartedPage.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "domcontentloaded" });
+    const restartedWidget = restartedPage.locator("#github-repositories-for-chatgpt");
+    await restartedWidget.locator(".ghrc-columns .ghrc-repository").waitFor();
+    await restartedWidget.locator(".ghrc-search input").click();
+    const restartedResults = restartedWidget.locator(".ghrc-search-results");
+    await restartedResults.getByRole("button", { name: "Unpin missing/gone", exact: true }).waitFor();
+    assert.deepEqual(await restartedResults.locator(".ghrc-repository-name").allTextContents(),
+      ["another/second", "external/other", "external/project", "missing/gone"]);
+
+    await restartedWorker.evaluate(() => chrome.storage.local.set({ hideRepositoryDashboard: true, showRepositorySearch: true }));
+    await restartedWidget.locator(".ghrc-search input").waitFor();
+    await restartedPage.waitForFunction(() => {
+      const widget = document.querySelector("#github-repositories-for-chatgpt");
+      return widget?.hasAttribute("data-ghrc-search-only")
+        && !document.querySelector(".ghrc-columns, .ghrc-dashboard-footer, #ghrc-pinned-issues, #ghrc-highlighted-pages");
+    }, undefined, { timeout: 10000 }).catch(async error => {
+      const state = await restartedPage.evaluate(() => ({
+        widget: document.querySelector("#github-repositories-for-chatgpt")?.outerHTML.slice(0, 1200) || null,
+        columns: Boolean(document.querySelector(".ghrc-columns")),
+        dashboardFooter: Boolean(document.querySelector(".ghrc-dashboard-footer")),
+        pinnedIssues: Boolean(document.querySelector("#ghrc-pinned-issues")),
+        highlightedPages: Boolean(document.querySelector("#ghrc-highlighted-pages")),
+      }));
+      throw new Error(`Search-only dashboard did not settle: ${JSON.stringify(state)}; ${error.message}`);
+    });
+    await restartedWidget.locator(".ghrc-search input").fill("external/project");
+    await restartedWidget.locator(".ghrc-search-results").getByText("external/project", { exact: true }).waitFor();
+    await restartedWorker.evaluate(() => chrome.storage.local.set({ showRepositorySearch: false }));
+    await restartedWidget.waitFor({ state: "detached" });
+    await restartedWorker.evaluate(() => chrome.storage.local.set({ hideRepositoryDashboard: false, showRepositorySearch: true }));
+    await restartedWidget.locator(".ghrc-columns .ghrc-repository").waitFor();
   } finally {
-    stalledResponse?.end();
-    clearTimeout(markupTimer);
-    await context?.close();
-    await new Promise(resolve => server.close(resolve));
-    fs.rmSync(temporary, { recursive: true, force: true });
+    releaseStalledResponses();
+    t.signal.removeEventListener("abort", abort);
+    for (const timer of markupTimers) clearTimeout(timer);
+    // Close the listener and destroy any remaining active sockets before
+    // waiting for Chromium; a deliberately stalled response must not hang CI.
+    const serverClosed = new Promise(resolve => server.close(resolve));
+    server.closeAllConnections();
+    try {
+      await context?.close();
+    } finally {
+      await serverClosed;
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
   }
 });

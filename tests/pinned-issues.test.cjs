@@ -2,7 +2,8 @@ const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const path=require("node:path");
-const {MAX_ISSUES,parseIssueUrl,normalizePinnedIssues}=require("../js/dashboard/pinned-issues-model.js");
+const {JSDOM}=require("jsdom");
+const {MAX_ISSUES,parseIssueUrl,normalizePinnedIssues,displayTitle}=require("../js/dashboard/pinned-issues-model.js");
 test("GitHub issue and pull request URLs are canonicalized",()=>{
   assert.deepEqual(parseIssueUrl("https://github.com/pony-factor/flawless-GPT/issues/12?x=y#c"),
     {url:"https://github.com/pony-factor/flawless-GPT/issues/12",owner:"pony-factor",repository:"flawless-GPT",number:12,type:"issues"});
@@ -27,12 +28,15 @@ test("normalizer deduplicates, rejects untrusted links and limits labels",()=>{
   assert.equal(pins[1].number,2);
   assert.equal(pins[1].label.length,120);
 });
-test("mixed pins retain types, labels, order and the shared limit",()=>{
-  const issue={url:"https://github.com/o/r/issues/1",label:"Issue"};
-  const pr={url:"https://github.com/o/r/pull/2",label:"PR"};
+test("mixed pins retain types, titles, labels, order and the shared limit",()=>{
+  const issue={url:"https://github.com/o/r/issues/1",label:"Issue",title:"Issue title"};
+  const pr={url:"https://github.com/o/r/pull/2",label:"",title:"PR title"};
   const pins=normalizePinnedIssues([pr,issue,{url:"https://github.com/O/R/PULL/2?x=y"}]);
-  assert.deepEqual(pins.map(({url,label,type})=>({url,label,type})),[
+  assert.deepEqual(pins.map(({url,label,title,type})=>({url,label,title,type})),[
     {...pr,type:"pull"},{...issue,type:"issues"}]);
+  assert.equal(displayTitle(pins[0]),"PR title");
+  assert.equal(displayTitle({...pins[0],title:""}),"r PR #2");
+  assert.equal(displayTitle(pins[1]),"Issue");
   assert.equal(normalizePinnedIssues([pr,...Array.from({length:MAX_ISSUES},(_,i)=>({
     url:`https://github.com/o/r/issues/${i+1}`
   }))]).length,MAX_ISSUES);
@@ -50,4 +54,85 @@ test("settings panels and content scripts load pinned issues before Highlights",
   const scripts=manifest.content_scripts.find(x=>x.js.includes("js/dashboard/highlighted-pages.js")).js;
   assert.ok(scripts.indexOf("js/dashboard/pinned-issues-model.js")<scripts.indexOf("js/dashboard/pinned-issues.js"));
   assert.ok(scripts.indexOf("js/dashboard/pinned-issues.js")<scripts.indexOf("js/dashboard/highlighted-pages.js"));
+});
+
+test("pinning an issue saves its GitHub title and preserves an explicit label",async()=>{
+  const read=file=>fs.readFileSync(path.join(__dirname,"..",file),"utf8");
+  const dom=new JSDOM(read("options.html"),{runScripts:"outside-only"});
+  const {window}=dom;
+  const writes=[], requests=[];
+  window.chrome={
+    storage:{local:{get:async defaults=>defaults,set:async value=>writes.push(value)},onChanged:{addListener(){}}},
+    runtime:{sendMessage:async message=>{
+      requests.push(message);
+      return {ok:true,title:"Keep the conversation in place"};
+    }},
+  };
+  try {
+    window.eval(read("js/dashboard/pinned-issues-model.js"));
+    window.eval(read("js/settings/pinned-issues-options.js"));
+    await new Promise(setImmediate);
+    const url=window.document.getElementById("pinned-issue-url");
+    const label=window.document.getElementById("pinned-issue-label");
+    const pin=window.document.getElementById("add-pinned-issue");
+    url.value="https://github.com/owner/repo/issues/42";
+    pin.click();
+    await new Promise(setImmediate);
+    assert.equal(writes.at(-1).pinnedIssues[0].title,"Keep the conversation in place");
+    assert.equal(window.document.querySelector(".pinned-issue-name").textContent,"Keep the conversation in place");
+    url.value="https://github.com/owner/repo/issues/43";
+    label.value="Custom label";
+    pin.click();
+    await new Promise(setImmediate);
+    assert.equal(writes.at(-1).pinnedIssues[1].label,"Custom label");
+    assert.equal(requests.length,1);
+    url.value="https://github.com/owner/repo/pull/44";
+    pin.click();
+    await new Promise(setImmediate);
+    assert.equal(writes.at(-1).pinnedIssues[2].title,"Keep the conversation in place");
+    assert.equal(requests[1].url,"https://github.com/owner/repo/pull/44");
+  } finally {
+    window.close();
+  }
+});
+
+
+test("pinned issue cards open in the current tab", async () => {
+  const dom = new JSDOM(
+    "<!doctype html><base target=\"_blank\"><div id=\"github-repositories-for-chatgpt\"></div>",
+    { runScripts: "outside-only", pretendToBeVisual: true }
+  );
+  const { window } = dom;
+  const issueUrl = "https://github.com/owner/repo/issues/42";
+  window.__ghrcExtensionContext = {
+    active: () => true,
+    onStop() {},
+  };
+  window.__ghrcPinnedIssues = {
+    normalizePinnedIssues,
+    displayTitle: issue => issue.label || issue.title || issue.repository + " #" + issue.number,
+    fetchTitle: async () => "",
+  };
+  window.chrome = {
+    storage: {
+      local: {
+        get: async () => ({
+          pinnedIssues: [{ url: issueUrl, title: "Keep the conversation in place" }],
+        }),
+      },
+      onChanged: { addListener() {} },
+    },
+  };
+  try {
+    window.eval(fs.readFileSync(path.join(__dirname, "..", "js/dashboard/pinned-issues.js"), "utf8"));
+    await new Promise(resolve => window.requestAnimationFrame(resolve));
+    await new Promise(setImmediate);
+    const link = window.document.querySelector("#ghrc-pinned-issues a");
+    assert.ok(link, "pinned issue link should be rendered");
+    assert.equal(link.href, issueUrl);
+    assert.equal(link.getAttribute("target"), "_self");
+    assert.equal(link.getAttribute("rel"), null);
+  } finally {
+    window.close();
+  }
 });

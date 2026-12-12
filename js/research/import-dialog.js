@@ -21,7 +21,7 @@
       .ghrc-report-import .ghrc-folder-footer button{border:1px solid #8885;border-radius:7px;background:transparent;color:inherit;padding:7px 10px;font-size:13px}
       .ghrc-report-import .ghrc-folder-footer .root{margin-right:auto;font-size:12px;padding:5px 8px}
       .ghrc-report-import .ghrc-folder-footer [value="import"]{background:light-dark(#222,#eee);color:light-dark(#fff,#111);border-color:transparent}
-      .ghrc-report-status a,.ghrc-research-launch-status a,#ghrc-research-run-status a{pointer-events:auto;display:block;text-decoration:underline;overflow-wrap:anywhere}
+      .ghrc-report-status a,.ghrc-research-launch-status a,#ghrc-research-run-status a,#ghrc-manual-research-import-status a{pointer-events:auto;display:block;text-decoration:underline;overflow-wrap:anywhere}
     `;
     (doc.head || doc.documentElement).append(style);
   }

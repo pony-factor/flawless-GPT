@@ -152,6 +152,20 @@ async function fixture({ active = false, voice = false, editable = true, stored 
   return page;
 }
 
+test('PR request sends from an empty composer in a saved chat', async () => {
+  const p = await fixture();
+  try {
+    await p.waitForFunction(() => window.__ghrcMessageQueue.getPrComposerDraft()?.text === '');
+    assert.equal(await p.evaluate(() => {
+      const queue = window.__ghrcMessageQueue;
+      return queue.sendPrComposerPrompt(queue.getPrComposerDraft(), 'Use this conversation as my PR request.');
+    }), true);
+    assert.deepEqual(await p.evaluate(() => window.sent), ['Use this conversation as my PR request.']);
+  } finally {
+    await p.close();
+  }
+});
+
 test('queue height tracks the viewport and scrolling preserves editors', async () => {
   const queued = Array.from({ length: 14 }, (_, index) => ({
     id: `viewport-item-${index}`,
@@ -402,6 +416,37 @@ test('queue follows the visible conversation when a hidden conversation precedes
     await p.evaluate(() => finish());
     await sentCount(p, 1);
     assert.deepEqual(await p.evaluate(() => sent), ['Follow the visible reply']);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    await p.close();
+  }
+});
+
+test('dispatcher reads receipts and merge confirmations from the populated conversation', async () => {
+  const p = await fixture({ liveMarkup: true });
+  try {
+    const receipt = 'DISPATCH_RECEIVED task-nonce';
+    const confirmation = `MERGE_CONFIRMED task-0059 https://github.com/example/project/pull/27 ${'a'.repeat(40)}`;
+    await p.evaluate(({ receipt, confirmation }) => {
+      const turns = document.getElementById('turns');
+      turns.setAttribute('aria-label', 'Conversation');
+      turns.setAttribute('data-app-action-timeline-scroll', '');
+      turns.insertAdjacentHTML('beforebegin', '<div aria-label="Conversation" data-app-action-timeline-scroll><div>Empty pane</div></div>');
+      const assistant = turns.querySelector('[data-content-search-unit-key$=":assistant"]');
+      for (const line of [receipt, confirmation]) {
+        const paragraph = document.createElement('p');
+        paragraph.textContent = line;
+        assistant.append(paragraph);
+      }
+      chrome.runtime.onMessage = { addListener() {}, removeListener() {} };
+      chrome.runtime.sendMessage = async () => {};
+    }, { receipt, confirmation });
+    await p.addScriptTag({ path: path.join(__dirname, '../js/composer/chat-dispatcher.js') });
+    const result = await p.evaluate(() => {
+      const { known, assistantComplete, latestUserAnswered, confirmationText } = __ghrcChatDispatcherAdapter.snapshot();
+      return { known, assistantComplete, latestUserAnswered, lines: confirmationText.split(/\n+/) };
+    });
+    assert.deepEqual(result, { known: true, assistantComplete: true, latestUserAnswered: true, lines: [receipt, confirmation] });
     assert.deepEqual(p.errors, []);
   } finally {
     await p.close();
@@ -1527,7 +1572,7 @@ test('clipboard without text reports the reason and leaves the queue empty', asy
     Object.defineProperty(navigator, 'clipboard', { value: { readText: async () => '' } });
   });
   await p.locator('#ghrc-clipboard-send-button').click();
-  await p.getByRole('button', { name: 'Clipboard has no text to queue', exact: true }).waitFor();
+  await p.getByRole('button', { name: 'Clipboard has no text or images to queue', exact: true }).waitFor();
   assert.equal(await p.locator('.ghrc-message-queue-editor').count(), 0);
   await p.close();
 });
@@ -1645,8 +1690,8 @@ test('Steer preserves draft edits made while waiting for the response to stop', 
   await p.close();
 });
 
-async function attachmentFixture(page, { images = false, portalInput = false, genericRemove = false } = {}) {
-  await page.evaluate(({ images, portalInput, genericRemove }) => {
+async function attachmentFixture(page, { images = false, portalInput = false, genericRemove = false, attachmentOnly = images } = {}) {
+  await page.evaluate(({ images, portalInput, genericRemove, attachmentOnly }) => {
     document.querySelector('form').insertAdjacentHTML('afterbegin', '<input type="file" aria-label="Attach files" multiple><div data-composer-attachments></div>');
     window.sentContexts = [];
     const input = document.querySelector('input[type=file]');
@@ -1681,7 +1726,7 @@ async function attachmentFixture(page, { images = false, portalInput = false, ge
       sentContexts.push([...surface.children].map(e => e.dataset.filename));
       surface.replaceChildren();
     });
-    if (images) {
+    if (attachmentOnly) {
       const nativeUpdate = window.update;
       window.update = () => {
         nativeUpdate();
@@ -1699,7 +1744,7 @@ async function attachmentFixture(page, { images = false, portalInput = false, ge
         update();
       });
     }
-  }, { images, portalInput, genericRemove });
+  }, { images, portalInput, genericRemove, attachmentOnly });
 }
 
 
@@ -1879,6 +1924,77 @@ for (const gesture of ['Enter', 'button', 'paste']) for (const prompt of ['', 'D
   assert.deepEqual(await p.evaluate(() => sentContexts), [['picture.png']]);
   assert.deepEqual(p.errors, []);
   await p.close();
+});
+
+for (const prompt of ['', 'Describe this image']) test(`clipboard button queues image bytes ${prompt ? 'with text' : 'without text'}`, async () => {
+  const p = await fixture({ active: true, clipboard: true });
+  try {
+    await attachmentFixture(p, { images: true });
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII=', 'base64');
+    await p.evaluate(({ data, prompt }) => {
+      const blob = new Blob([Uint8Array.from(atob(data), char => char.charCodeAt(0))], { type: 'image/png' });
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        read: async () => [{
+          types: ['image/png', 'image/jpeg', ...(prompt ? ['text/plain'] : [])],
+          getType: async type => {
+            if (type === 'image/png') return blob;
+            if (type === 'text/plain') return new Blob([prompt], { type });
+            throw new Error('Unexpected alternate image flavor');
+          },
+        }],
+        readText: async () => { throw new Error('Rich clipboard should not fall back to text'); },
+      } });
+    }, { data: bytes.toString('base64'), prompt });
+    await p.locator('#ghrc-clipboard-send-button').click();
+    await p.waitForFunction(() => storage.queuedChatMessages?.['conversation:test']?.length === 1);
+    const item = await p.evaluate(() => storage.queuedChatMessages['conversation:test'][0]);
+    assert.equal(item.text, prompt);
+    assert.equal(item.attachments.length, 1);
+    assert.equal(item.attachments[0].type, 'image/png');
+    assert.deepEqual(Buffer.from(item.attachments[0].dataUrl.split(',')[1], 'base64'), bytes);
+    assert.equal(await p.evaluate(() => stops), 0);
+    await p.evaluate(() => finish());
+    await sentCount(p, 1);
+    assert.deepEqual(await p.evaluate(() => sent), [prompt]);
+    assert.deepEqual(await p.evaluate(() => sentContexts), [['clipboard-image-1.png']]);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    await p.close();
+  }
+});
+
+for (const active of [false, true]) test(`large clipboard text sends as a file (active=${active})`, async () => {
+  const p = await fixture({ active, clipboard: true });
+  try {
+    await attachmentFixture(p, { attachmentOnly: true });
+    const text = '  A long line with Unicode 📝 and accents é.\r\n'.repeat(4000);
+    await p.evaluate(text => {
+      Object.defineProperty(navigator, 'clipboard', { value: { readText: async () => text } });
+      document.querySelector('input[type="file"]').addEventListener('change', event => {
+        window.uploadedText = event.target.files[0].text();
+      });
+      editor.addEventListener('input', () => {
+        if (read().length > 10_000) throw new Error('Oversized clipboard text reached the editor');
+      });
+    }, text);
+    await p.locator('[data-composer-markdown]').fill('Keep this draft');
+    await p.locator('#ghrc-clipboard-send-button').click();
+    if (active) {
+      await p.waitForFunction(() => storage.queuedChatMessages?.['conversation:test']?.length === 1);
+      assert.equal(await p.evaluate(() => read()), 'Keep this draft');
+      assert.deepEqual(await p.evaluate(() => sent), []);
+      await p.evaluate(() => finish());
+    }
+    await sentCount(p, 1);
+    assert.deepEqual(await p.evaluate(() => sent), ['']);
+    assert.deepEqual(await p.evaluate(() => sentContexts), [['pasted-text.txt']]);
+    assert.equal(await p.evaluate(() => uploadedText), text);
+    await p.waitForFunction(() => read() === 'Keep this draft');
+    assert.equal(await p.evaluate(() => stops), 0);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    await p.close();
+  }
 });
 
 test('saved image-only messages reattach and send after reload', async () => {
@@ -2091,13 +2207,16 @@ for (const modern of [false, true]) test(`keep scroll on long native Enter with 
   await p.evaluate(() => { scroller.scrollTop = 1800; });
   await p.waitForTimeout(100);
   assert.equal(await p.evaluate(() => scroller.scrollTop), 600);
-  // Deliberate wheel input moves the reading position; streaming cannot undo it.
-  await p.evaluate(() => {
-    scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 250 }));
-  });
-  await p.waitForTimeout(100);
-  assert.equal(await p.evaluate(() => scroller.scrollTop), 850);
-  await p.evaluate(() => { scroller.scrollTop = scroller.scrollHeight; });
+  // Synthetic wheel events have no native default scroll action. They must
+  // release the guard without being cancelled or applying a synthetic delta.
+  const accepted = await p.evaluate(() => scroller.dispatchEvent(
+    new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 250 }),
+  ));
+  assert.equal(accepted, true);
+  assert.equal(await p.evaluate(() => scroller.scrollTop), 600);
+  assert.equal(await p.evaluate(() => scroller.style.overflowAnchor), '');
+  assert.equal(await p.evaluate(() => scroller.style.scrollBehavior), 'smooth');
+  await p.evaluate(() => scroller.scrollTo({ top: 850, behavior: 'instant' }));
   await p.waitForTimeout(100);
   assert.equal(await p.evaluate(() => scroller.scrollTop), 850);
   assert.deepEqual(p.errors, []);
@@ -2192,14 +2311,14 @@ test('first response remains freely scrollable after receiving its conversation 
   const bounds = await p.locator('#conversation-scroller').boundingBox();
   await p.mouse.move(bounds.x + 50, bounds.y + 100);
   await p.mouse.wheel(0, 300);
-  await p.waitForTimeout(100);
-  assert.equal(await p.evaluate(() => scroller.scrollTop), 300);
+  await p.waitForFunction(() => scroller.scrollTop > 0 && scroller.style.overflowAnchor === '');
+  await p.waitForTimeout(350);
   await p.evaluate(() => {
     document.getElementById('turns').lastElementChild.style.height = '3200px';
-    scroller.scrollTop = scroller.scrollHeight;
+    scroller.scrollTo({ top: 700, behavior: 'instant' });
   });
   await p.waitForTimeout(100);
-  assert.equal(await p.evaluate(() => scroller.scrollTop), 300);
+  assert.equal(await p.evaluate(() => scroller.scrollTop), 700);
   assert.deepEqual(p.errors, []);
   await p.close();
 });
@@ -2222,37 +2341,42 @@ test('streaming response scrolls both ways over a horizontal source carousel', a
   const bounds = await p.locator('#sources').boundingBox();
   await p.mouse.move(bounds.x + 40, bounds.y + 40);
   await p.mouse.wheel(0, 120);
-  await p.waitForTimeout(100);
-  assert.equal(await p.evaluate(() => scroller.scrollTop), 720);
+  await p.waitForFunction(() => scroller.scrollTop > 600 && scroller.style.overflowAnchor === '');
+  await p.waitForTimeout(350);
+  const forward = await p.evaluate(() => scroller.scrollTop);
   await p.mouse.wheel(0, -180);
-  await p.waitForTimeout(100);
-  assert.equal(await p.evaluate(() => scroller.scrollTop), 540);
+  await p.waitForFunction(previous => scroller.scrollTop < previous, forward);
+  await p.waitForTimeout(350);
   await p.evaluate(() => {
     document.getElementById('turns').lastElementChild.style.height = '3200px';
-    scroller.scrollTop = scroller.scrollHeight;
+    scroller.scrollTo({ top: 900, behavior: 'instant' });
   });
   await p.waitForTimeout(100);
-  assert.equal(await p.evaluate(() => scroller.scrollTop), 540);
+  assert.equal(await p.evaluate(() => scroller.scrollTop), 900);
   assert.deepEqual(p.errors, []);
   await p.close();
 });
 
-test('wheel scrolling restores a pending streaming jump before applying the user delta', async () => {
+test('wheel scrolling releases a pending streaming restoration without cancelling input', async () => {
   const p = await fixture({ preserveScroll: true });
   await scrollFixture(p);
   await p.locator('[data-composer-markdown]').fill('Streaming wheel race');
   await p.locator('[data-composer-markdown]').press('Enter');
   await sentCount(p, 1);
   await p.waitForTimeout(100);
-  const position = await p.evaluate(() => {
+  const result = await p.evaluate(() => {
     document.getElementById('turns').lastElementChild.style.height = '3200px';
     scroller.scrollTop = scroller.scrollHeight;
-    scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 250 }));
-    return scroller.scrollTop;
+    const before = scroller.scrollTop;
+    const accepted = scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 250 }));
+    return { before, after: scroller.scrollTop, accepted, anchor: scroller.style.overflowAnchor };
   });
-  assert.equal(position, 850);
+  assert.ok(result.before > 600, 'native jump is pending restoration');
+  assert.equal(result.accepted, true);
+  assert.equal(result.after, result.before, 'no synthetic wheel delta');
+  assert.equal(result.anchor, '', 'the guard releases before native input');
   await p.waitForTimeout(100);
-  assert.equal(await p.evaluate(() => scroller.scrollTop), 850);
+  assert.equal(await p.evaluate(() => scroller.scrollTop), result.before, 'queued restoration does not override the handoff');
   assert.deepEqual(p.errors, []);
   await p.close();
 });
@@ -2285,15 +2409,20 @@ for (const reverse of [false, true]) for (const singleParagraph of [false, true]
       }
       window.streamTicks = 0;
       window.startStreaming = () => { window.streamTimer = setInterval(() => {
-        if (singleParagraph) reply.firstChild.firstChild.appendData(sentence.repeat(4));
+        // Native follow-to-bottom is conditional on still reading the end.
+        // Once the user takes over, the extension must not simulate wheel input
+        // or countermand the page's own scroll position.
+        const following = reverse ? Math.abs(scroller.scrollTop) < 2
+          : scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 2;
+        if (singleParagraph) reply.firstChild.firstChild.appendData(sentence);
         else {
           const paragraph = document.createElement('p');
-          paragraph.textContent = sentence.repeat(4);
+          paragraph.textContent = sentence;
           reply.append(paragraph);
         }
         streamTicks++;
-        scroller.scrollTop = reverse ? 0 : scroller.scrollHeight;
-      }, 30); };
+        if (following) scroller.scrollTop = reverse ? 0 : scroller.scrollHeight;
+      }, 120); };
     }, { reverse, singleParagraph });
     await p.waitForTimeout(100);
     const bounds = await p.locator('#conversation-scroller').boundingBox();
@@ -2307,25 +2436,31 @@ for (const reverse of [false, true]) for (const singleParagraph of [false, true]
     await p.mouse.wheel(0, toMiddle);
     await p.waitForFunction(() => {
       const range = scroller.scrollHeight - scroller.clientHeight;
-      return Math.abs(scroller.scrollTop) > range / 3
-        && Math.abs(scroller.scrollTop) < range * 2 / 3;
+      return Math.abs(Math.abs(scroller.scrollTop) - range / 2) <= 2
+        && scroller.style.overflowAnchor === '';
     });
     await p.evaluate(() => startStreaming());
     await p.waitForTimeout(100);
     assert.ok(await p.evaluate(() => reply.textContent.length > 150000 && active));
     assert.equal(await p.evaluate(() => scroller.querySelectorAll('img,pre').length), 0);
     for (const delta of [240, -480, 360, -180]) {
-      const before = await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve({ top: reply.getBoundingClientRect().top, ticks: streamTicks })))));
+      const before = await p.evaluate(() => ({ top: scroller.scrollTop, ticks: streamTicks }));
       await p.mouse.wheel(0, delta);
-      await p.waitForTimeout(150);
-      const after = await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve({ top: reply.getBoundingClientRect().top, ticks: streamTicks })))));
-      assert.ok(after.ticks > before.ticks, 'text continues generating during scrolling');
-      assert.ok(Math.abs(after.top - (before.top - delta)) <= 1, `wheel ${delta} moves visible text while streaming: ${JSON.stringify({ before, after })}`);
+      // Native scrolling can animate and content growth can shift the reverse
+      // flex origin. Check direction rather than synthetic exact pixel deltas.
+      await p.waitForFunction(({ top, delta }) =>
+        Math.sign(delta) * (scroller.scrollTop - top) > Math.abs(delta) / 3,
+      { top: before.top, delta });
+      await p.waitForFunction(ticks => streamTicks > ticks, before.ticks);
+      await p.waitForTimeout(250);
+      assert.equal(await p.evaluate(() => scroller.style.overflowAnchor), '');
     }
-    const held = await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(reply.getBoundingClientRect().top)))));
-    await p.waitForTimeout(200);
-    assert.ok(Math.abs(await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(reply.getBoundingClientRect().top))))) - held) <= 1);
     await p.evaluate(() => clearInterval(streamTimer));
+    assert.ok(await p.evaluate(() => {
+      const range = scroller.scrollHeight - scroller.clientHeight;
+      return Math.abs(scroller.scrollTop) > range / 3
+        && Math.abs(scroller.scrollTop) < range * 2 / 3;
+    }), 'the reader remains midway through the growing response');
     assert.deepEqual(p.errors, []);
     await p.close();
   });
@@ -2363,7 +2498,7 @@ test('nested code panes scroll themselves and hand off at their vertical edges',
   await p.close();
 });
 
-test('keyboard scrolling updates the reading position without releasing streaming protection', async () => {
+test('keyboard scrolling releases streaming protection and preserves native input', async () => {
   const p = await fixture({ preserveScroll: true });
   await scrollFixture(p);
   await p.locator('[data-composer-markdown]').fill('Keyboard scrolling');
@@ -2374,12 +2509,13 @@ test('keyboard scrolling updates the reading position without releasing streamin
   await p.waitForTimeout(400);
   const position = await p.evaluate(() => scroller.scrollTop);
   assert.ok(position > 600);
+  assert.equal(await p.evaluate(() => scroller.style.overflowAnchor), '');
   await p.evaluate(() => {
     document.getElementById('turns').lastElementChild.style.height = '3200px';
-    scroller.scrollTop = scroller.scrollHeight;
+    scroller.scrollTo({ top: 1200, behavior: 'instant' });
   });
   await p.waitForTimeout(100);
-  assert.equal(await p.evaluate(() => scroller.scrollTop), position);
+  assert.equal(await p.evaluate(() => scroller.scrollTop), 1200);
   assert.deepEqual(p.errors, []);
   await p.close();
 });
@@ -2470,15 +2606,14 @@ test('keep visible text steady in the live reverse-flex layout during long strea
   const bounds = await p.locator('#conversation-scroller').boundingBox();
   await p.mouse.move(bounds.x + 50, bounds.y + 100);
   await p.mouse.wheel(0, -250);
-  await p.waitForTimeout(100);
-  assert.equal(await p.evaluate(() => scroller.scrollTop), previous - 250);
-  const readingTop = await p.evaluate(() => anchor.getBoundingClientRect().top);
+  await p.waitForFunction(previous => scroller.scrollTop < previous && scroller.style.overflowAnchor === '', previous);
+  await p.waitForTimeout(350);
   await p.evaluate(() => {
     document.getElementById('turns').lastElementChild.style.height = '4800px';
-    scroller.scrollTop = 0;
+    scroller.scrollTo({ top: 0, behavior: 'instant' });
   });
   await p.waitForTimeout(100);
-  assert.equal(await p.evaluate(() => anchor.getBoundingClientRect().top), readingTop);
+  assert.equal(await p.evaluate(() => scroller.scrollTop), 0);
   assert.deepEqual(p.errors, []);
   await p.close();
 });

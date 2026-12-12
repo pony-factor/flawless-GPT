@@ -537,9 +537,10 @@
   }
 
   function conversationRoot() {
-    // ChatGPT keeps a hidden conversation mounted alongside the visible one.
-    // Entity details can also render messages outside the conversation.
-    return [...document.querySelectorAll('[aria-label="Conversation"]')].find(isVisible) || document;
+    // ChatGPT can keep an empty conversation pane mounted before the transcript.
+    const panes = [...document.querySelectorAll('[aria-label="Conversation"], [data-app-action-timeline-scroll]')].filter(isVisible);
+    return panes.find(pane => pane.querySelector('[data-message-author-role], [data-content-search-unit-key], [data-testid="generated-image-gallery"]'))
+      || panes.find(pane => pane.matches('[aria-label="Conversation"]')) || document;
   }
 
   function isStoppedThinkingControl(node) {
@@ -1550,15 +1551,18 @@
     return true;
   }
 
-  async function sendClipboardText(text, mentions = []) {
+  async function sendClipboardText(text, mentions = [], attachments = []) {
     if (!context.active() || !stateLoaded || routeSyncRunning || conversationKey() !== activeKey) return false;
     text = normalizedText(text);
     const validMentions = normalizeMentions(mentions, text);
     if (validMentions.length !== mentions.length) return false;
     mentions = validMentions;
-    if (!text.trim()) return false;
+    if (!text.trim() && !attachments.length) return false;
     const composer = findComposerInput();
     if (!composer) return false;
+    // Use the existing attachment-aware FIFO even when idle. Its pump waits
+    // for upload confirmation and restores the user's draft after submission.
+    if (attachments.length) return enqueueText(text, attachments, mentions);
     // Work can keep an enabled Send control while its response is unfinished.
     // Use the same completion gate as the FIFO, rather than treating a missing
     // Stop/streaming indicator as permission to submit and interrupt that work.
@@ -1616,11 +1620,57 @@
     }
   }
 
+  // PR sending is an explicit foreground operation, not a FIFO job.
+  function prComposerReady(composer) {
+    return Boolean(context.active() && composer && composer === findComposerInput()
+      && stateLoaded && !routeSyncRunning && activeKey === conversationKey()
+      && conversationIdFromPath() && !queue.length && !nativeSubmissionPending()
+      && !sendingItemId && !enqueueRunning && !interruptRunning
+      && queueCanAdvance(lifecycleSnapshot(), COMPLETE_SETTLE_MS)
+      && !hasComposerContext(composer) && !composerMentions(composer).length
+      && !composer.querySelector('[data-prompt-link-href], [app-mention-path]'));
+  }
+
+  function getPrComposerDraft() {
+    const composer = findComposerInput();
+    if (!prComposerReady(composer)) return null;
+    const text = composerText(composer);
+    return { composer, text, route: location.href, key: activeKey,
+      userTurns: roleTurns("user").length, assistantTurns: roleTurns("assistant").length };
+  }
+
+  async function sendPrComposerPrompt(draft, suffix) {
+    const composer = draft?.composer;
+    const same = () => prComposerReady(composer) && location.href === draft.route
+      && activeKey === draft.key && roleTurns("user").length === draft.userTurns
+      && roleTurns("assistant").length === draft.assistantTurns;
+    if (!same() || composerText(composer) !== draft.text || typeof suffix !== "string" || !suffix.trim()) return false;
+    const prompt = draft.text.trim() ? draft.text + "\n\n" + suffix : suffix;
+    // Prepare reasoning before changing the user's draft.
+    if (!await prepareNormalReasoning(composer) || !same() || composerText(composer) !== draft.text) return false;
+    window.dispatchEvent(new Event("ghrc:before-composer-send"));
+    if (!same() || composerText(composer) !== draft.text) return false;
+    if (!await replaceComposerText(composer, prompt)) return false;
+    const deadline = Date.now() + SUBMIT_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if (!same() || !textMatchesComposer(composer, prompt)) return false;
+      const send = findSendButton(composer);
+      if (send && !send.disabled && send.getAttribute("aria-disabled") !== "true"
+        && !/stop|interrupt|steer/i.test(send.getAttribute("aria-label") || "")
+        && !/stop|interrupt|steer/i.test(send.getAttribute("data-testid") || "")) {
+        if (!clickNormalSend(send)) return false;
+        return await waitForSubmission(composer, prompt, draft.userTurns);
+      }
+      await new Promise(resolve => window.setTimeout(resolve, 80));
+    }
+    return false;
+  }
+
   // Content scripts share an isolated world; clipboard sends bypass the queue
   // when idle, and otherwise join the FIFO without clicking Stop.
   globalThis.__ghrcMessageQueue = {
     enqueueText: text => context.run(() => enqueueText(text)),
-    sendClipboardText: (text, mentions) => context.run(() => sendClipboardText(text, mentions)),
+    sendClipboardText: (text, mentions, attachments) => context.run(() => sendClipboardText(text, mentions, attachments)),
     enqueueComposerMessage: () => context.run(enqueueComposerMessage),
     // Research spellcheck yields to the FIFO while ChatGPT is still busy.
     shouldQueueResearchPrompt: composer => Boolean(composer === findComposerInput()
@@ -1632,6 +1682,8 @@
     findComposerInput,
     findActionButton,
     findNativeSend: findSendButton,
+    getPrComposerDraft,
+    sendPrComposerPrompt: (draft, suffix) => context.run(() => sendPrComposerPrompt(draft, suffix)),
     getDispatcherLifecycle() {
       const composer = findComposerInput();
       return {

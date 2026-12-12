@@ -4,37 +4,6 @@ A Brave/Chrome extension that adds a GitHub-style repository dashboard directly
 below the composer on ChatGPT's new-chat page, with optional ChatGPT interface
 tweaks.
 
-The dashboard:
-
-- shows seven ranked repositories in each account column;
-- labels account columns with their GitHub profile display names;
-- starts with no accounts configured, so every installation is personal to its
-  user;
-- loads public repositories for any configured GitHub users or organizations;
-- can independently hide the repository search bar or repository total;
-- optionally hides the dictation microphone, compacts the new-chat heading (enabled
-  by default), or disables ChatGPT Work mode and manual web Search mode;
-- wraps long ChatGPT response text, links, and code by default, with a Display
-  preference to restore native horizontal overflow;
-- shows the conversation Refresh view button by default, with a ChatGPT Display
-  switch to hide it without affecting conversation recovery;
-- optionally displays one dot per completed minute beneath the work-duration cannon instead of its minute counter (ChatGPT settings; off by default);
-- strips UTM tracking parameters from links shown by ChatGPT by default;
-- can skip ChatGPT's external-site warning and dismiss its history rate-limit
-  modal independently;
-- hides ChatGPT's usage remaining / credits card by default;
-- offers an opt-in, Sweetiebot-style 12px pie for Deep Research; the counter defaults to full research only and can switch to full + lightweight when both quotas are reported. The pie uses a reported limit or an optional user-configured maximum, falling back to an explicitly labeled estimated scale of 25 or 250. Colors inherit Chat bar preferences;
-- hides promotional ChatGPT plan-upgrade banners such as the Astra Pro upsell by default, without removing conversation content;
-- queues follow-up messages locally while ChatGPT is responding, keeps them editable and reorderable, and sends them FIFO only after the active response fully completes;
-- adds columns for any other GitHub accounts the connected tokens can access;
-- pins important repositories at the top of their user or organization column;
-- searches across every loaded repository, with an optional **+ Custom repo** button
-  to add or remove specific `owner/repository` search overrides even when the
-  normal index misses them (GitHub access is verified before saving; overrides
-  are stored locally and do not affect dashboard account rankings); and
-- combines recent repository activity with locally tracked opening frequency to
-  personalize the order.
-
 ## Documentation
 
 - [Feature guide](docs/features.md) — dashboard, composer, links, research and troubleshooting.
@@ -47,20 +16,11 @@ Extension icon and settings artwork by [Squeaky_Belle](https://disqus.com/by/Squ
 from the provided [source post](https://x.com/Squeaky_Belle/status/1855267207577731504).
 
 Spellcheck Only launcher artwork by Kiriya, from the [source image](https://derpibooru.org/images/3394656).
-In **ChatGPT → Interaction**, both the popup and full settings allow replacing the
-launcher icon with a PNG, JPEG, WebP, or GIF up to 1 MB, and restoring the default.
-The image is stored in the browser extension's local
-`chrome.storage.local.spellcheckLauncherImage` record, survives normal extension
-updates, and is not uploaded or browser-synced. It is not encrypted like GitHub
-tokens, since the artwork is not a secret. An open ChatGPT tab updates immediately.
 
 Work-duration cannon artwork by Cerberus (`@fcolumnare`), from the
 [original artwork post](https://x.com/fcolumnare/status/1952740544443998252).
 The bundled `artwork/thinking-cannon.png` is an AI-assisted transparent cutout
-of the cannon, with obscured portions reconstructed, from `love-weapon.jpg`:
-https://github.com/JFWooten4/JFWooten4/blob/main/headshots/final-form/love-weapon.jpg
-Original artwork credits:
-https://github.com/JFWooten4/JFWooten4/blob/main/headshots/final-form/README.md
+of the cannon, with obscured portions reconstructed.
 
 ## Install
 
@@ -116,6 +76,28 @@ The **Personalization** tab contains one editable **Web commit guidance** field.
 Synchronization uses ChatGPT's own same-origin `/backend-api/user_system_messages` request path from the ChatGPT page. The extension reads the current payload before updating only the model-instruction field so unrelated personalization fields stay intact. Authentication is obtained ephemerally from the active ChatGPT session and is never written into extension storage. On the first sync for an account, ChatGPT's current setting wins so installing or upgrading Flawless cannot silently overwrite existing web personalization. After that, `webCommitGuidanceLastSynced` lets Flawless determine which side changed; local edits made while ChatGPT is closed are pushed the next time ChatGPT opens.
 
 Existing guidance from the older `codexCustomInstructions` / `chatgptCustomInstructions` keys is migrated into `webCommitGuidance`. If the older Codex Web co-author preference was enabled, its trailer instruction is folded into the migrated guidance rather than kept as a separate setting. Personalization never writes `~/.codex/AGENTS.md`, inspects `CODEX_HOME`, imports PGP keys, or changes global Git configuration. Commit signing remains a separate feature.
+
+### Sidebar hover behavior
+
+The sidebar starts collapsed on page load. **ChatGPT → Reveal sidebar on hover**
+is off by default. Enable it to reveal the sidebar by holding the mouse in the
+leftmost 64 pixels, anywhere from directly below **Library** to the bottom
+of the viewport, for 650 milliseconds.
+
+The reveal area covers the entire remaining left rail, even below the last
+preset icon or when no preset icons exist. Hovering Library itself or the
+left edge above Library does not trigger the reveal.
+
+The sidebar stays open while the mouse is inside it or one of its open menus,
+including nested menus and a 12-pixel margin around those menus. It collapses
+90 milliseconds after the mouse leaves those areas. Hovering should work
+without clicking or giving the browser keyboard focus; moving keyboard focus
+away alone should not collapse it. The hover delay also works in visible but
+unfocused browser windows when animation frames pause; hidden/background tabs
+cannot respond to mouse hover because they are not visible.
+
+Sidebar state is isolated per tab: new tabs start collapsed, and the Settings
+route keeps that tab's sidebar expanded.
 
 ### Chat creation ages
 

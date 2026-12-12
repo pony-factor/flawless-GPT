@@ -1,0 +1,16 @@
+/* Hide the native menu trigger, not the upload input or attached file cards. */
+html[data-ghrc-hide-attachment] :is(
+  button#composer-plus-btn,
+  button[data-testid="composer-plus-btn"],
+  button[data-testid="composer-plus-button"],
+  button[data-testid="composer-attachment-button"],
+  button[data-composer-navigation-target="add-context"],
+  button[aria-label^="Add files and more" i]
+),
+html[data-ghrc-hide-attachment] :is(
+  form:has(#prompt-textarea),
+  form:has([data-composer-markdown][contenteditable="true"]),
+  [data-type="unified-composer"]
+) :is(button[aria-label^="Add photos" i], button[aria-label="Add files" i], button[aria-label="Attach files" i]) {
+  display: none !important;
+}

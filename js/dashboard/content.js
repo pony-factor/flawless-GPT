@@ -5,6 +5,7 @@
   const REPOSITORIES_READY_ATTR = "data-ghrc-repositories-ready";
   const NEW_CHAT_ATTR = "data-ghrc-new-chat";
   const HIDE_DICTATION_ATTR = "data-ghrc-hide-dictation";
+  const HIDE_ATTACHMENT_ATTR = "data-ghrc-hide-attachment";
   const COMPACT_HEADER_ATTR = "data-ghrc-compact-header";
   const COMPOSER_READY_ATTR = "data-ghrc-composer-ready";
   const HIDDEN_WELCOME_CLASS = "ghrc-hidden-welcome";
@@ -26,8 +27,11 @@
   const REPOSITORIES_PER_COLUMN = 7;
   const DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
   let mountScheduled = false;
+  let dashboardPreferences = null;
+  let dashboardPreferenceRevision = 0;
   let repositoryRequest = null;
   let repositorySearchQuery = "";
+  let restoreRepositorySearchFocus = false;
   let wootenLinkEntriesRequest = null;
   let layoutObserver = null;
   let observedLayoutContainer = null;
@@ -178,12 +182,17 @@
   async function loadDisplayPreferences() {
     const preferences = await chrome.storage.local.get({
       hideDictationButton: false,
+      hideAttachmentButton: false,
       compactNewChatHeader: true,
     });
     if (!context.active()) return;
     document.documentElement.toggleAttribute(
       HIDE_DICTATION_ATTR,
       Boolean(preferences.hideDictationButton),
+    );
+    document.documentElement.toggleAttribute(
+      HIDE_ATTACHMENT_ATTR,
+      preferences.hideAttachmentButton === true,
     );
     document.documentElement.toggleAttribute(
       COMPACT_HEADER_ATTR,
@@ -396,6 +405,9 @@
     );
     pin.title = isPinned ? "Unpin repository" : "Pin repository";
     pin.addEventListener("click", async () => {
+      // Keep empty search results open while the pin button is disabled and
+      // the storage change rebuilds the dashboard.
+      if (includeOwner) item.closest(".ghrc-search-area")?.querySelector(".ghrc-search input")?.focus({ preventScroll: true });
       pin.disabled = true;
       try {
         await toggleRepositoryPin(repository.fullName);
@@ -472,22 +484,40 @@
     return terms.every((term) => searchable.includes(term));
   }
 
-  function renderSearchResults(container, repositories, query, pinnedRepositories) {
+  function renderSearchResults(container, repositories, query, pinnedRepositories, externalPins, focused = false) {
     container.replaceChildren();
-    if (!normalizeRepositorySearchText(query)) {
+    const hasQuery = Boolean(normalizeRepositorySearchText(query));
+    const matches = hasQuery
+      ? repositories.filter((repository) => repositoryMatchesSearch(repository, query))
+      : focused ? externalPins : [];
+    if (!hasQuery && !matches.length) {
       container.hidden = true;
       return;
     }
-
-    const matches = repositories.filter((repository) => (
-      repositoryMatchesSearch(repository, query)
-    ));
 
     if (!matches.length) {
       const empty = document.createElement("p");
       empty.className = "ghrc-search-empty";
       empty.textContent = "No repositories you have interacted with match this search.";
       container.append(empty);
+    } else if (!hasQuery && new Set(matches.map(repository => repository.owner.login.toLowerCase())).size > 1) {
+      // Empty search shows saved external pins grouped in first-seen owner order.
+      // Preserve each owner's pin order, including pins with fallback metadata.
+      const groups = new Map();
+      for (const repository of matches) {
+        const ownerKey = repository.owner.login.toLowerCase();
+        if (!groups.has(ownerKey)) {
+          const group = document.createElement("section");
+          group.className = "ghrc-search-category";
+          const heading = document.createElement("div");
+          heading.className = "ghrc-search-category-heading";
+          heading.textContent = repository.owner.login;
+          group.append(heading);
+          container.append(group);
+          groups.set(ownerKey, group);
+        }
+        groups.get(ownerKey).append(createRepositoryItem(repository, true, pinnedRepositories));
+      }
     } else {
       for (const repository of matches) {
         container.append(createRepositoryItem(repository, true, pinnedRepositories));
@@ -532,6 +562,7 @@
     customRepositories,
     searchShortcut,
     enableCustomRepositorySearch,
+    externalPins,
   ) {
     const toolbar = document.createElement("header");
     toolbar.className = showRepositorySearch
@@ -566,7 +597,7 @@
       dispatcher.type = "button";
       dispatcher.className = "ghrc-chat-dispatcher";
       dispatcher.setAttribute("aria-label", "Bulk merge");
-      dispatcher.title = "Open Chat Dispatcher in a new tab";
+      dispatcher.title = "Open Chat Dispatcher in this tab";
 
       const icon = document.createElement("img");
       icon.className = "ghrc-dispatcher-art";
@@ -577,7 +608,7 @@
       dispatcher.addEventListener("click", () => {
         if (!context.active()) return;
         try {
-          chrome.runtime.sendMessage({ type: "open-chat-dispatcher" }, () => {
+          chrome.runtime.sendMessage({ type: "open-chat-dispatcher", sameTab: true }, () => {
             void chrome.runtime.lastError;
           });
         } catch (error) {
@@ -587,7 +618,7 @@
       actions.append(dispatcher);
     }
     toolbar.append(actions);
-    widget.append(toolbar);
+    if (!widget.hasAttribute("data-ghrc-search-only")) widget.append(toolbar);
 
     if (showRepositorySearch) {
       const searchArea = document.createElement("div");
@@ -715,24 +746,45 @@
       const results = document.createElement("div");
       results.className = "ghrc-search-results";
       results.hidden = true;
+      const render = (focused = searchArea.contains(document.activeElement)) => {
+        renderSearchResults(results, searchRepositories, search.value, pinnedRepositories, externalPins, focused);
+      };
+      search.addEventListener("focus", () => {
+        // Returning from a result must not replace the clicked row.
+        if (results.hidden) render(true);
+      });
       search.addEventListener("input", () => {
         repositorySearchQuery = search.value;
-        renderSearchResults(results, searchRepositories, search.value, pinnedRepositories);
+        render(true);
       });
-      search.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") {
+      searchArea.addEventListener("focusout", (event) => {
+        if (!searchArea.contains(event.relatedTarget) && !normalizeRepositorySearchText(search.value)) {
+          render(false);
+        }
+      });
+      // Some platforms do not focus links or buttons on pointer activation.
+      // Focus the result before the input blurs so its click can still run.
+      results.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) return;
+        event.target.closest("a, button")?.focus({ preventScroll: true });
+      });
+      searchArea.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && (event.target === search || results.contains(event.target))) {
           search.value = "";
           repositorySearchQuery = "";
-          renderSearchResults(results, searchRepositories, "", pinnedRepositories);
-          search.blur();
+          const active = document.activeElement;
+          render(false);
+          active?.blur();
         }
       });
       searchArea.append(controls);
       if (enableCustomRepositorySearch) searchArea.append(form);
       searchArea.append(results);
       search.value = repositorySearchQuery;
-      renderSearchResults(results, searchRepositories, search.value, pinnedRepositories);
+      render(false);
       widget.append(searchArea);
+      if (restoreRepositorySearchFocus) search.focus();
+      restoreRepositorySearchFocus = false;
     }
   }
 
@@ -1079,20 +1131,55 @@
     searchShortcut,
     enableCustomRepositorySearch,
   ) {
+    restoreRepositorySearchFocus ||= Boolean(document.activeElement?.closest(`#${WIDGET_ID} .ghrc-search-area`));
     widget.replaceChildren();
-    const rankedRepositories = rankRepositories(
-      payload.repositories,
-      usage,
-      pinnedRepositories,
-    );
-    const knownSearchRepositories = payload.searchRepositories || payload.repositories;
-    const knownNames = new Set(knownSearchRepositories.map((repository) => repository.fullName.toLowerCase()));
-    const rankedSearchRepositories = rankRepositories([
-      ...knownSearchRepositories,
-      ...normalizedCustomRepositories(enableCustomRepositorySearch ? customRepositories : []).filter((repository) => (
-        !knownNames.has(repository.fullName.toLowerCase())
-      )),
-    ], usage, pinnedRepositories);
+    const knownRepositories = new Map();
+    for (const repository of [
+      ...payload.repositories,
+      ...(payload.searchRepositories || []),
+      ...normalizedCustomRepositories(enableCustomRepositorySearch ? customRepositories : []),
+    ]) {
+      const key = repository.fullName.toLowerCase();
+      if (!knownRepositories.has(key)) knownRepositories.set(key, repository);
+    }
+    const dashboardRepositories = [...payload.repositories];
+    const dashboardNames = new Set(dashboardRepositories.map((repository) => repository.fullName.toLowerCase()));
+    const dashboardOwners = new Set([
+      ...payload.ownerOrder.map((owner) => owner.toLowerCase()),
+      ...dashboardRepositories.map((repository) => repository.owner.login.toLowerCase()),
+    ]);
+    const hiddenOwnerKeys = new Set(normalizedHiddenOwners(hiddenOwners).map((owner) => owner.toLowerCase()));
+    const externalPins = [];
+    for (const fullName of normalizedPins(pinnedRepositories)) {
+      const key = fullName.toLowerCase();
+      if (dashboardNames.has(key)) {
+        const repository = knownRepositories.get(key);
+        if (!hiddenOwnerKeys.has(repository.owner.login.toLowerCase())) continue;
+      }
+      let repository = knownRepositories.get(key);
+      if (!repository) {
+        // A saved pin is still a useful link even before interaction history loads.
+        if (!/^[a-z0-9-]{1,39}\/[a-z0-9._-]{1,100}$/i.test(fullName)) continue;
+        const [login, name] = fullName.split("/");
+        const owner = dashboardRepositories.find((entry) => entry.owner.login.toLowerCase() === login.toLowerCase())?.owner;
+        repository = {
+          fullName, name, url: `https://github.com/${encodeURIComponent(login)}/${encodeURIComponent(name)}`,
+          owner: owner || { login, displayName: login }, pushedAt: "",
+        };
+        knownRepositories.set(key, repository);
+      }
+      const ownerKey = repository.owner.login.toLowerCase();
+      if (dashboardOwners.has(ownerKey) && !hiddenOwnerKeys.has(ownerKey)) {
+        if (!dashboardNames.has(key)) {
+          dashboardRepositories.push(repository);
+          dashboardNames.add(key);
+        }
+      } else {
+        externalPins.push(repository);
+      }
+    }
+    const rankedRepositories = rankRepositories(dashboardRepositories, usage, pinnedRepositories);
+    const rankedSearchRepositories = rankRepositories([...knownRepositories.values()], usage, pinnedRepositories);
     createToolbar(
       widget,
       rankedRepositories,
@@ -1100,15 +1187,18 @@
       payload.mode,
       pinnedRepositories,
       showRepositorySearch,
-      showRepositoryTotal,
-      showBulkMergeButton,
+      !widget.hasAttribute("data-ghrc-search-only") && showRepositoryTotal,
+      !widget.hasAttribute("data-ghrc-search-only") && showBulkMergeButton,
       customRepositories,
       searchShortcut,
       enableCustomRepositorySearch,
+      externalPins,
     );
 
+    if (widget.hasAttribute("data-ghrc-search-only")) return;
+
     const groups = groupRepositories(
-      payload.repositories,
+      dashboardRepositories,
       payload.ownerOrder,
       usage,
       pinnedRepositories,
@@ -1241,7 +1331,9 @@
   function createWidget() {
     const widget = document.createElement("section");
     widget.id = WIDGET_ID;
-    widget.setAttribute("aria-label", "GitHub repositories");
+    widget.toggleAttribute("data-ghrc-search-only", dashboardPreferences.hideRepositoryDashboard);
+    widget.setAttribute("aria-label", dashboardPreferences.hideRepositoryDashboard
+      ? "GitHub repository search" : "GitHub repositories");
 
     const loading = document.createElement("p");
     loading.className = "ghrc-state";
@@ -1256,6 +1348,7 @@
     const existingWidget = document.getElementById(WIDGET_ID);
 
     if (!isNewChatPage()) {
+      restoreRepositorySearchFocus = false;
       existingWidget?.remove();
       layoutObserver?.disconnect();
       observedLayoutContainer = null;
@@ -1269,6 +1362,13 @@
     applyPageAdjustments(composer);
 
     if (!isDashboardPage()) {
+      existingWidget?.remove();
+      layoutObserver?.disconnect();
+      observedLayoutContainer = null;
+      return;
+    }
+
+    if (!dashboardPreferences || (dashboardPreferences.hideRepositoryDashboard && !dashboardPreferences.showRepositorySearch)) {
       existingWidget?.remove();
       layoutObserver?.disconnect();
       observedLayoutContainer = null;
@@ -1300,7 +1400,7 @@
   }
 
   document.addEventListener("keydown", (event) => {
-    if (!searchShortcutUtils.matches(event, repositorySearchShortcut)) return;
+    if (!dashboardPreferences?.showRepositorySearch || !searchShortcutUtils.matches(event, repositorySearchShortcut)) return;
     if (!searchShortcutUtils.hasModifiers(repositorySearchShortcut)
       && searchShortcutUtils.isEditable(event, document)
       && !searchShortcutUtils.isEmptyComposer(event, repositorySearchShortcut)) return;
@@ -1326,13 +1426,17 @@
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
 
+    if (changes.hideRepositoryDashboard || changes.showRepositorySearch) {
+      void context.run(loadDashboardPreferences);
+    }
+
     if (changes.repositorySearchShortcut) {
       repositorySearchShortcut = searchShortcutUtils.normalize(changes.repositorySearchShortcut.newValue);
       const hint = document.querySelector(`#${WIDGET_ID} .ghrc-search kbd`);
       if (hint) hint.textContent = searchShortcutUtils.format(repositorySearchShortcut);
     }
 
-    if (changes.hideDictationButton || changes.compactNewChatHeader) {
+    if (changes.hideDictationButton || changes.hideAttachmentButton || changes.compactNewChatHeader) {
       void context.run(loadDisplayPreferences);
     }
 
@@ -1344,30 +1448,48 @@
       || changes.ownerGroupsPerPage
       || changes.enableCustomRepositorySearch
       || changes.customRepositorySearchOverrides
-      || changes.showRepositorySearch
       || changes.showRepositoryTotal
       || changes.showBulkMergeButton
       || changes.personalRepositoryColumnTitle
       || changes.showWootenLinkSearch
     ) {
+      restoreRepositorySearchFocus ||= Boolean(document.activeElement?.closest(`#${WIDGET_ID} .ghrc-search-area`));
       repositoryRequest = null;
       document.getElementById(WIDGET_ID)?.remove();
       scheduleMount();
     }
 
     if (changes.pinnedRepositories) {
+      restoreRepositorySearchFocus ||= Boolean(document.activeElement?.closest(`#${WIDGET_ID} .ghrc-search-area`));
       document.getElementById(WIDGET_ID)?.remove();
       scheduleMount();
     }
   });
 
-  // Warm repository data as soon as the content script starts. On a cache hit this
-  // resolves while ChatGPT is still building the page, so the dashboard can paint
-  // with data on its first mount instead of visibly arriving afterward.
-  void requestRepositories().catch(error => {
-    repositoryRequest = null;
-    if (/extension context invalidated/i.test(error?.message || "") || !context.active()) context.handleError(error);
-  });
+  async function loadDashboardPreferences() {
+    const revision = ++dashboardPreferenceRevision;
+    const next = await chrome.storage.local.get({ hideRepositoryDashboard: false, showRepositorySearch: true });
+    if (!context.active() || revision !== dashboardPreferenceRevision) return;
+    const previous = dashboardPreferences;
+    dashboardPreferences = { hideRepositoryDashboard: Boolean(next.hideRepositoryDashboard), showRepositorySearch: next.showRepositorySearch !== false };
+    if (previous && previous.hideRepositoryDashboard === dashboardPreferences.hideRepositoryDashboard
+      && previous.showRepositorySearch === dashboardPreferences.showRepositorySearch) return;
+    restoreRepositorySearchFocus ||= Boolean(document.activeElement?.closest(`#${WIDGET_ID} .ghrc-search-area`));
+    document.getElementById(WIDGET_ID)?.remove();
+    if (dashboardPreferences.hideRepositoryDashboard && !dashboardPreferences.showRepositorySearch) {
+      repositoryRequest = null;
+      restoreRepositorySearchFocus = false;
+    } else if (!previous) {
+      // Warm the cache only when the dashboard or search is enabled.
+      void requestRepositories().catch(error => {
+        repositoryRequest = null;
+        if (/extension context invalidated/i.test(error?.message || "") || !context.active()) context.handleError(error);
+      });
+    }
+    scheduleMount();
+  }
+
+  void context.run(loadDashboardPreferences);
 
   void context.run(loadDisplayPreferences);
   scheduleMount();

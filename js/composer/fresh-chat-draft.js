@@ -1,0 +1,211 @@
+(() => {
+  const context = globalThis.__ghrcExtensionContext;
+  if (!context?.active()) return;
+
+  const EDITOR = '#prompt-textarea, [data-composer-markdown][contenteditable="true"]';
+  const TURNS = '[data-message-author-role], [data-content-search-unit-key$=":user"], [data-content-search-unit-key$=":assistant"]';
+  const BOOT_ATTR = 'data-ghrc-homepage-booting';
+  const EDIT_EVENTS = ['beforeinput', 'input', 'paste', 'drop', 'compositionstart'];
+  const WATCH_MS = 15000;
+  const POLL_MS = 100;
+  let route = routeKey();
+  let watching = false;
+  let clearing = false;
+  let lastAttempt;
+  let previousDraft;
+  let knownRestore;
+  let timer;
+  let deadline;
+
+  function routeKey() {
+    return location.pathname + location.search;
+  }
+
+  function freshRoute() {
+    if (location.pathname !== '/' && !/^\/g\/g-[^/]+\/?$/.test(location.pathname)
+      && !/^\/g\/g-p-[^/]+\/project\/?$/.test(location.pathname)) return false;
+    const query = new URLSearchParams(location.search);
+    return !query.has('q') && !query.has('prompt');
+  }
+
+  function editor() {
+    const visible = [...document.querySelectorAll(EDITOR)].filter(input =>
+      input.matches('textarea, [contenteditable="true"]')
+      && !input.closest('[hidden], [inert], [aria-hidden="true"], [role="dialog"]')
+      && !input.matches(':disabled, [aria-disabled="true"], [readonly]')
+      && input.getClientRects().length
+      && getComputedStyle(input).visibility === 'visible');
+    // Ambiguous project or overlay composers are not safe to clear.
+    return visible.length === 1 ? visible[0] : null;
+  }
+
+  function composer() {
+    return document.querySelector(TURNS) ? null : editor();
+  }
+
+  function read(input) {
+    return input?.value ?? input?.textContent ?? '';
+  }
+
+  function disarm() {
+    watching = false;
+    knownRestore = undefined;
+    lastAttempt = undefined;
+    if (timer !== undefined) clearInterval(timer);
+    timer = undefined;
+  }
+
+  function arm(stale) {
+    disarm();
+    if (!freshRoute()) return;
+    watching = true;
+    knownRestore = stale?.trim() ? stale : undefined;
+    deadline = performance.now() + WATCH_MS;
+    // Textarea value setters need not mutate the DOM. Poll only during a
+    // bounded fresh-start window, including background tabs and startup.
+    timer = setInterval(check, POLL_MS);
+  }
+
+  function clearRestoredDraft() {
+    if (!watching || clearing || route !== routeKey() || !context.active()
+      || document.documentElement?.hasAttribute(BOOT_ATTR)) return;
+    const input = composer();
+    const text = read(input);
+    if (!text.trim()) {
+      lastAttempt = undefined;
+      return;
+    }
+    if (lastAttempt?.input === input && lastAttempt.text === text) return;
+    const form = input.closest('form, [data-type="unified-composer"]');
+    if (!form) return;
+    // ProseMirror also marks cursor and placeholder decorations non-editable.
+    // Only actual embedded content should keep a restored draft protected.
+    if (input.querySelector('[app-mention-path], [data-prompt-link-href], img')
+      || [...input.querySelectorAll('[contenteditable="false"]')].some(node => !node.closest('.ProseMirror-widget'))
+      || form.querySelector('[data-testid*="attachment" i], [data-testid*="file-preview" i], [app-mention-path], blockquote')
+      || [...form.querySelectorAll('input[type="file"]')].some(field => field.files?.length)) {
+      disarm();
+      return;
+    }
+
+    lastAttempt = { input, text };
+    clearing = true;
+    try {
+      if (input instanceof HTMLTextAreaElement) {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, '');
+        input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+        return;
+      }
+
+      // Keep the host editor's transaction and native undo history intact.
+      const selection = getSelection();
+      if (!selection || typeof document.execCommand !== 'function') return;
+      const previous = document.activeElement;
+      const savedSelection = selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+      input.focus({ preventScroll: true });
+      try {
+        if (document.activeElement !== input || read(input) !== text
+          || route !== routeKey() || input !== composer()) return;
+        const range = document.createRange();
+        range.selectNodeContents(input);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.execCommand('delete', false);
+        // A silent host rejection must not leave the user's text selected.
+        if (read(input) === text) {
+          selection.removeAllRanges();
+          if (savedSelection?.commonAncestorContainer.isConnected) selection.addRange(savedSelection);
+        }
+      } finally {
+        if (previous !== input && document.activeElement === input) {
+          if (previous?.isConnected && previous !== document.body) previous.focus({ preventScroll: true });
+          else input.blur();
+          selection.removeAllRanges();
+          if (savedSelection?.commonAncestorContainer.isConnected) selection.addRange(savedSelection);
+        }
+      }
+    } finally {
+      clearing = false;
+    }
+  }
+
+  function check() {
+    if (!context.active() || route !== routeKey() || clearing) return;
+    if (watching && performance.now() >= deadline) disarm();
+    if (watching) clearRestoredDraft();
+    else previousDraft = read(editor());
+  }
+
+  function onRouteChange(event) {
+    const next = routeKey();
+    if (next === route && event.type !== 'popstate') return;
+    const stale = previousDraft;
+    route = next;
+    previousDraft = undefined;
+    if (event.type === 'popstate') disarm();
+    else arm(stale);
+    queueMicrotask(check);
+  }
+
+  function reserveEditedDraft(event) {
+    if (clearing) return;
+    if (route !== routeKey()) onRouteChange(event);
+    const input = event.target.closest?.(EDITOR);
+    if (!input) return;
+    if (watching) {
+      // Only a generic, untrusted input notification matching a known
+      // previous-route draft can be classified as a restoration. Never
+      // override typing, composition, paste, or a dispatcher insert.
+      if (event.type === 'input' && !event.isTrusted && !event.inputType
+        && event.data == null && knownRestore && read(input) === knownRestore) {
+        queueMicrotask(check);
+        return;
+      }
+      disarm();
+    }
+    previousDraft = read(input);
+  }
+
+  function onClick(event) {
+    if (!event.isTrusted || event.defaultPrevented || event.button !== 0
+      || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest?.('a[href="/"], [data-testid="create-new-chat-button"]');
+    const label = link?.getAttribute('aria-label') || link?.getAttribute('title') || link?.textContent;
+    if (link && (link.dataset.testid === 'create-new-chat-button' || /^new chat\b/i.test(label?.trim() || ''))) {
+      // Same-URL New Chat does not emit a route event.
+      if (freshRoute() && route === routeKey()) {
+        arm(read(composer()));
+        queueMicrotask(check);
+      }
+      return;
+    }
+    const control = event.target.closest?.('button, [role="button"]');
+    if (watching && control && composer()?.closest('form, [data-type="unified-composer"]')?.contains(control)) disarm();
+  }
+
+  function onVisible() {
+    if (!document.hidden) check();
+  }
+
+  const observer = new MutationObserver(check);
+  observer.observe(document, {
+    childList: true, subtree: true, characterData: true, attributes: true,
+    attributeFilter: [BOOT_ATTR, 'contenteditable', 'hidden', 'inert', 'aria-hidden', 'disabled', 'readonly', 'aria-disabled'],
+  });
+  for (const type of EDIT_EVENTS) document.addEventListener(type, reserveEditedDraft, true);
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('ghrc:route-change', onRouteChange);
+  window.addEventListener('popstate', onRouteChange, true);
+  context.onStop(() => {
+    disarm();
+    observer.disconnect();
+    for (const type of EDIT_EVENTS) document.removeEventListener(type, reserveEditedDraft, true);
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('visibilitychange', onVisible);
+    window.removeEventListener('ghrc:route-change', onRouteChange);
+    window.removeEventListener('popstate', onRouteChange, true);
+  });
+  if (!['reload', 'back_forward'].includes(performance.getEntriesByType('navigation')[0]?.type)) arm();
+  check();
+})();

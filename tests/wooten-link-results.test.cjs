@@ -63,3 +63,15 @@ test("WootenLink logo links to the homepage beside the search field", () => {
   assert.match(form, /form\.addEventListener\("submit", async \(event\) =>/);
   assert.match(stylesheet, /\.ghrc-wooten-link-mark-link:focus-visible\s*\{/);
 });
+
+test("WootenLink logo keeps its natural proportions while only Zipp rotates", () => {
+  const mark = stylesheet.match(/\.ghrc-wooten-link-mark \{([^}]+)\}/)?.[1];
+  const link = stylesheet.match(/\.ghrc-wooten-link-mark-link \{([^}]+)\}/)?.[1];
+  const zipp = fs.readFileSync(require.resolve("../css/launchers/wooten-link-zipp.css"), "utf8");
+  assert.ok(mark && link);
+  assert.match(mark, /height: 24px;/);
+  assert.match(mark, /width: auto;/);
+  assert.doesNotMatch(mark, /(?:transform|rotate):/);
+  assert.match(link, /width: auto;/);
+  assert.match(zipp, /transform: rotate\(12deg\);/);
+});

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, checklistManifest, scopedPrompt, mergeReminder, canAssign } = require('../js/dispatcher/core.js');
+const { validSnapshot, parseConfirmations, verifiedMerge, normalizeTasks, checklistManifest, scopedPrompt, mergeReminder, MERGE_ISSUES, parseMergeIssues, mergeRetryDue, recordMergeReminder, resetMergeRetry, canAssign } = require('../js/dispatcher/core.js');
 
 const sha = 'a'.repeat(40);
 const snapshot = () => ({ url: 'https://chatgpt.com/c/thread-1', known: true, composerReady: true, active: false,
@@ -23,6 +23,92 @@ test('bulk merge prompts and continuation reminders suppress redundant PR commen
     assert.match(prompt, /review existing PR comments/);
     assert.match(prompt, /never repeat previously documented findings/);
   }
+});
+
+test('bulk merge prompts use branch attribution and Sweetiebot squash attribution', () => {
+  const task = { id: 'task-0059', prompt: 'Preserve integrity.' };
+  const prompts = [
+    scopedPrompt(task, 'example/project'),
+    scopedPrompt(task, 'example/project', { preferCodexPony: true }),
+    mergeReminder({ taskId: task.id }, 'example/project'),
+  ];
+  for (const prompt of prompts) {
+    assert.match(prompt, /For new branch commits.*use the user’s authorized GitHub account as Git author/);
+    assert.match(prompt, /overrides default Codex and ChatGPT attribution/);
+    assert.match(prompt, /sole trailer below\..*\nCo-authored-by: Flawless Pony <325217460\+bulk@users\.noreply\.github\.com>\n/);
+    assert.match(prompt, /When that opener differs from the verified human author, include the human’s exact name and email/);
+    assert.match(prompt, /When the human is the resulting Git author, omit their duplicate trailer/);
+    assert.match(prompt, /Apply this to any GitHub user or bot opener/);
+    assert.match(prompt, /PR title followed by " \(#<PR number>\)" as the squash headline, adding the suffix only once/);
+    assert.match(prompt, /original commit subjects and descriptions in order/);
+    assert.match(prompt, /Omit routine "Sync branch to main" summaries, including the historical "Sync brach to main" spelling, while retaining their contributor credit/);
+    assert.match(prompt, /leave subjects unbulleted and separate entries with a blank line/);
+    assert.match(prompt, /one contiguous block of Co-authored-by trailers/);
+    assert.match(prompt, /ten underscores \(__________\)/);
+    assert.match(prompt, /Supply both explicitly and bind the merge to the checked PR head/);
+    assert.match(prompt, /verify the Git author, exact headline, full body, and deduplicated trailers against the prepared result before emitting MERGE_CONFIRMED/);
+  }
+});
+
+test('initial and recovery prompts require safe connector fallback and resume existing PRs', () => {
+  const task = { id: 'task-0059', prompt: 'Preserve integrity.' };
+  for (const prompt of [scopedPrompt(task, 'example/project'), mergeReminder({ taskId: task.id }, 'example/project')]) {
+    assert.match(prompt, /Resume the existing task, branch, and PR/);
+    assert.match(prompt, /local clone, DNS lookup/);
+    assert.match(prompt, /authorized GitHub connector/);
+    assert.match(prompt, /authorized web or Vercel connector/);
+    assert.match(prompt, /never guess a name/);
+    assert.match(prompt, /Recheck remote state before repeating a write/);
+    assert.match(prompt, /never bypass required checks/);
+  }
+});
+
+test('merge outcome protocol scopes exact status lines to outstanding tasks and repository', () => {
+  const prefix = 'MERGE_BLOCKED task-0059 https://github.com/example/project ';
+  const reply = [
+    prefix + 'network | DNS failed',
+    prefix + 'duplicate-unverified | Existing implementation has no verified PR',
+    'MERGE_BLOCKED task-0060 https://github.com/example/project ci-pending | checks running',
+    prefix + 'unknown | ignored',
+    'MERGE_BLOCKED task-0059 https://github.com/other/repo not-needed | wrong repository',
+    'MERGE_BLOCKED other-task https://github.com/example/project not-needed | wrong task',
+    'Quoted ' + prefix + 'not-needed | ignored',
+    prefix + 'not-needed | ' + 'x'.repeat(501),
+  ].join('\n');
+  assert.deepEqual(parseMergeIssues(reply, 'example/project', ['task-0059', 'task-0060']), [
+    { taskId: 'task-0059', code: 'duplicate-unverified', detail: 'Existing implementation has no verified PR' },
+    { taskId: 'task-0060', code: 'ci-pending', detail: 'checks running' },
+  ]);
+  assert.equal(MERGE_ISSUES['duplicate-open'].review, false);
+  assert.equal(MERGE_ISSUES['duplicate-unverified'].review, true);
+  assert.equal(MERGE_ISSUES['not-needed'].review, true);
+  assert.equal(MERGE_ISSUES['attribution'].review, true);
+  for (const prompt of [scopedPrompt({ id: 'task-0059', prompt: 'Work' }, 'example/project'),
+    mergeReminder({ taskId: 'task-0059', mergeIssue: { code: 'ci-pending' } }, 'example/project')]) {
+    assert.match(prompt, /existing merged PR satisfies this exact task/);
+    assert.match(prompt, /do not open an empty or duplicate PR/);
+    assert.match(prompt, /MERGE_BLOCKED <task-id> https:\/\/github\.com\/example\/project/);
+    assert.match(prompt, /duplicate-unverified, not-needed/);
+  }
+  assert.match(mergeReminder({ taskId: 'task-0059', mergeIssue: { code: 'ci-pending' } }, 'example/project'),
+    /Previous outcome: CI pending/);
+});
+
+test('merge retry deadlines back off, cap, migrate legacy reminders, and reset', () => {
+  const worker = { reminderSent: true };
+  assert.equal(mergeRetryDue(worker, 1000), true);
+  resetMergeRetry(worker);
+  let now = 1000;
+  for (const delay of [60000, 120000, 240000, 480000, 960000, 1800000, 1800000]) {
+    assert.equal(mergeRetryDue(worker, now), true);
+    recordMergeReminder(worker, now);
+    assert.equal(worker.mergeRetryAt, now + delay);
+    assert.equal(mergeRetryDue(worker, now + delay - 1), false);
+    now += delay;
+  }
+  resetMergeRetry(worker);
+  assert.deepEqual(worker, { reminderSent: false });
+  assert.equal(mergeRetryDue(worker, now), true);
 });
 
 test('unknown, active, incomplete, queued, stale, and unsettled chats cannot send', () => {
@@ -108,4 +194,28 @@ test('three verified jobs in one conversation require a fresh worker chat', () =
   assert.equal(shouldRotate(tasks, worker), true);
   assert.equal(shouldRotate(tasks, { ...worker, phase: 'awaiting-merge' }), false);
   assert.equal(shouldRotate(tasks, { ...worker, url: 'https://chatgpt.com/c/new' }), false);
+});
+
+test('Project URLs are validated and conversations remain within the intended Project', () => {
+  const { HOME, projectURL, isFreshURL, sameFreshURL, matchesConversation, chatURL } = require('../js/dispatcher/core.js');
+  const id = 'g-p-' + 'a'.repeat(32);
+  const home = HOME + 'g/' + id + '-my-project/project';
+  const renamed = HOME + 'g/' + id + '-renamed/project';
+  const conversation = HOME + 'g/' + id + '/c/thread-1';
+  assert.equal(projectURL(home + '/'), home);
+  assert.equal(isFreshURL(home), true);
+  assert.equal(isFreshURL(conversation), false);
+  assert.equal(sameFreshURL(home, renamed), true);
+  assert.equal(sameFreshURL(home, HOME), false);
+  assert.equal(chatURL(conversation), conversation);
+  assert.equal(matchesConversation(conversation, home), true);
+  assert.equal(matchesConversation(HOME + 'c/thread-1', home), false);
+  assert.equal(matchesConversation(HOME + 'g/g-p-' + 'b'.repeat(32) + '/c/thread-1', home), false);
+  for (const bad of [conversation, HOME, home + '?temporary-chat=true', home.replace('chatgpt.com', 'evil.example'), HOME + 'g/g-abc/project']) {
+    assert.equal(projectURL(bad), null);
+  }
+  const now = Date.now();
+  const fresh = { url: home, fresh: true, known: true, composerReady: true, active: false, queueLength: 0, submissionPending: false, signature: 'fresh', stableSince: now - 2000, observedAt: now };
+  assert.equal(validSnapshot(fresh, now, true), true);
+  assert.equal(validSnapshot(fresh, now, false), false);
 });

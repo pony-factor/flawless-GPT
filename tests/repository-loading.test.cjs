@@ -43,6 +43,7 @@ function createWorker({ storage = {}, loadTokens, fetchImpl }) {
   const source = fs.readFileSync(require.resolve("../js/core/service-worker.js"), "utf8");
   const local = { ...storage };
   const tokenCalls = [];
+  const tabCalls = [];
   const { promise: completeCacheWrite, resolve: resolveCompleteCacheWrite } = Promise.withResolvers();
   let messageListener = null;
   const chrome = {
@@ -77,8 +78,8 @@ function createWorker({ storage = {}, loadTokens, fetchImpl }) {
     tabs: {
       query: async () => [],
       sendMessage: async () => {},
-      create: async () => ({ id: 1 }),
-      update: async () => ({}),
+      create: async (options) => { tabCalls.push(["create", options]); return { id: 1 }; },
+      update: async (id, options) => { tabCalls.push(["update", id, options]); return {}; },
     },
   };
   const context = {
@@ -101,19 +102,37 @@ function createWorker({ storage = {}, loadTokens, fetchImpl }) {
   // Ignore the service worker's intentional startup token-migration read.
   tokenCalls.length = 0;
 
-  async function send(message) {
+  async function send(message, sender = {}) {
     return new Promise((resolve, reject) => {
       if (!messageListener) {
         reject(new Error("service worker message listener was not registered"));
         return;
       }
-      const handled = messageListener(message, {}, resolve);
+      const handled = messageListener(message, sender, resolve);
       if (!handled) resolve(undefined);
     });
   }
 
-  return { local, send, tokenCalls, completeCacheWrite };
+  return { local, send, tokenCalls, tabCalls, completeCacheWrite };
 }
+
+test("bulk merge navigates only its originating ChatGPT tab", async () => {
+  const worker = createWorker({ loadTokens: async () => [], fetchImpl: async () => assert.fail("Unexpected network request") });
+  const message = { type: "open-chat-dispatcher", sameTab: true };
+  const sender = { url: "https://chatgpt.com/", frameId: 0, tab: { id: 42 } };
+  assert.equal((await worker.send(message, sender)).ok, true);
+  assert.equal(JSON.stringify(worker.tabCalls), JSON.stringify([
+    ["update", 42, { url: "chrome-extension://test/chat-dispatcher.html" }],
+  ]));
+  for (const invalid of [{}, { ...sender, frameId: 1 }, { ...sender, url: "https://example.com/" }, { ...sender, tab: { id: -1 } }]) {
+    assert.equal((await worker.send(message, invalid)).ok, false);
+  }
+  assert.equal(worker.tabCalls.length, 1, "invalid senders do not navigate or create tabs");
+  assert.equal((await worker.send({ type: "open-chat-dispatcher" })).ok, true);
+  assert.equal(JSON.stringify(worker.tabCalls[1]), JSON.stringify([
+    "create", { url: "chrome-extension://test/chat-dispatcher.html" },
+  ]));
+});
 
 test("repository cache hits do not refresh GitHub App credentials or depend on the access token", async () => {
   const cacheKey = "github-app:stable-session";

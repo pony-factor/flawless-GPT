@@ -191,8 +191,33 @@
     return normalizeComposerText(composerText(composer)) === normalizeComposerText(text);
   }
 
+  async function pasteSpellcheckMention(input) {
+    if (!input.isContentEditable) return false;
+    input.focus({ preventScroll: true });
+    const selection = window.getSelection();
+    if (!selection) return false;
+    const range = document.createRange();
+    range.selectNodeContents(input);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    // Allow the editor to synchronize its selection before handling the paste.
+    await pause(50);
+    if (!input.isConnected || !input.contains(selection.anchorNode)) return false;
+    const transfer = new DataTransfer();
+    transfer.setData("text/plain", `${PLUGIN_NAME} `);
+    transfer.setData("text/html", `<p><span app-mention-name="spellcheck-only" app-mention-display-name="${PLUGIN_NAME}" app-mention-path="${PLUGIN_PATH}" app-mention-icon="${chrome.runtime.getURL(ICON_PATH)}" data-prompt-link-href="${PLUGIN_PATH}" data-prompt-link-label="$spellcheck-only" contenteditable="false">${PLUGIN_NAME}</span> </p>`);
+    input.dispatchEvent(new ClipboardEvent("paste", {
+      bubbles: true, cancelable: true, clipboardData: transfer,
+    }));
+    return Boolean(await waitUntil(() => findPluginMention(findComposerInput()), 1000));
+  }
+
   async function activateSpellcheckPlugin(composer) {
-    // Use ChatGPT's app-mention service instead of opening the composer's + menu.
+    if (findPluginMention(composer) || await pasteSpellcheckMention(composer)) return true;
+
+    // Fall back to the app picker if the editor did not accept the mention.
+    composer = findComposerInput();
+    if (!composer) return false;
     if (!await replaceComposerText(composer, "@")) return false;
 
     composer.focus({ preventScroll: true });
@@ -432,27 +457,6 @@
   });
 
 
-  async function pasteSplitSpellcheckMention(input) {
-    input.focus({ preventScroll: true });
-    const selection = window.getSelection();
-    if (!selection) return false;
-    const range = document.createRange();
-    range.selectNodeContents(input);
-    selection.removeAllRanges();
-    selection.addRange(range);
-    // The destination can restore the source homepage draft. Give the editor
-    // time to synchronize the selection before replacing that copy.
-    await pause(50);
-    if (!input.isConnected || !input.contains(selection.anchorNode)) return false;
-    const transfer = new DataTransfer();
-    transfer.setData("text/plain", `${PLUGIN_NAME} `);
-    transfer.setData("text/html", `<p><span app-mention-name="spellcheck-only" app-mention-display-name="${PLUGIN_NAME}" app-mention-path="${PLUGIN_PATH}" app-mention-icon="${chrome.runtime.getURL(ICON_PATH)}" data-prompt-link-href="${PLUGIN_PATH}" data-prompt-link-label="$spellcheck-only" contenteditable="false">${PLUGIN_NAME}</span> </p>`);
-    input.dispatchEvent(new ClipboardEvent("paste", {
-      bubbles: true, cancelable: true, clipboardData: transfer,
-    }));
-    return Boolean(await waitUntil(() => findPluginMention(findComposerInput()), 1000));
-  }
-
   async function prepareSplitSpellcheck() {
     const result = await chrome.runtime.sendMessage({ type: "research-spellcheck-pending" });
     if (!result?.pending || !isHomePage()) return;
@@ -461,8 +465,7 @@
       return isVisible(editor) ? editor : null;
     }, 20_000);
     if (!input || !context.active()) return;
-    const activated = Boolean(findPluginMention(input) || await pasteSplitSpellcheckMention(input)
-      || await activateSpellcheckPlugin(findComposerInput() || input));
+    const activated = await activateSpellcheckPlugin(input);
     if (activated) {
       await chrome.runtime.sendMessage({ type: "research-spellcheck-ready" });
     } else {

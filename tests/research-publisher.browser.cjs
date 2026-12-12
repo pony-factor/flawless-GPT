@@ -300,7 +300,7 @@ test('import confirmation links open through the bridge inside a sandbox frame',
   const browser = await chromium.launch({ executablePath: '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser', headless: true });
   try {
     const page = await browser.newPage();
-    await page.setContent('<iframe sandbox="allow-scripts allow-same-origin" srcdoc="<div role=status></div>"></iframe>');
+    await page.setContent('<iframe sandbox="allow-scripts allow-same-origin" srcdoc="<div id=ghrc-manual-research-import-status><span role=status></span></div>"></iframe>');
     const frame = page.frames()[1];
     await frame.evaluate(() => {
       window.calls = [];
@@ -310,7 +310,10 @@ test('import confirmation links open through the bridge inside a sandbox frame',
     await frame.evaluate(() => window.__ghrcResearchImportStatus(document.querySelector('[role=status]'), {
       repository: 'Research', branch: 'main', path: 'report.md', url: 'https://github.com/example/Research/blob/main/report.md',
     }));
-    await frame.getByRole('link').click();
+    const link = frame.getByRole('link');
+    assert.equal(await link.evaluate(node => getComputedStyle(node).display), 'block');
+    assert.equal(await frame.getByRole('status').innerText(), 'Imported: Research / report.md (main).\nhttps://github.com/example/Research/blob/main/report.md');
+    await link.click();
     assert.deepEqual(await frame.evaluate(() => calls), [{ type: 'open-research-link', url: 'https://github.com/example/Research/blob/main/report.md' }]);
     // A second identical import must restore a status that was replaced by progress text.
     await frame.evaluate(() => {

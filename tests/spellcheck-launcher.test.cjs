@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const source = fs.readFileSync(path.join(__dirname, '../js/launchers/spellcheck-launcher.js'), 'utf8');
 
-function fixture({ clipboard = 'clipboard text', draft = '', suggestionAvailable = true, adjacentDescription = false, externalAppChip = false, nativeSendWithoutTestId = false, rejectInlineInsertion = false } = {}) {
+function fixture({ clipboard = 'clipboard text', draft = '', suggestionAvailable = true, adjacentDescription = false, externalAppChip = false, nativeSendWithoutTestId = false, acceptMentionPaste = false } = {}) {
   let now = 0;
   let suggestionOpen = false;
   let pluginSelected = false;
@@ -81,6 +81,14 @@ function fixture({ clipboard = 'clipboard text', draft = '', suggestionAvailable
     children: [],
     isContentEditable: true,
     isConnected: true,
+    contains(node) { return node === this; },
+    dispatchEvent(event) {
+      if (!acceptMentionPaste || event.type !== 'paste') return;
+      const html = event.clipboardData.getData('text/html');
+      if (!html.includes('app-mention-path="app://plugin_43d792ea86848191ab2ffc62c8fcd3c7"')) return;
+      pluginSelected = true;
+      this.innerText = externalAppChip ? '' : 'Spellcheck Only';
+    },
     focus() {},
     closest(selector) { return selector === 'form' ? container : null; },
     querySelectorAll(selector) {
@@ -88,7 +96,7 @@ function fixture({ clipboard = 'clipboard text', draft = '', suggestionAvailable
     },
   };
 
-  const selection = { removeAllRanges() {}, addRange() {} };
+  const selection = { anchorNode: composer, removeAllRanges() {}, addRange() {} };
   const context = {
     __ghrcExtensionContext: { active: () => true },
     chrome: { runtime: { getURL: (x) => x }, storage: { local: {} } },
@@ -99,6 +107,12 @@ function fixture({ clipboard = 'clipboard text', draft = '', suggestionAvailable
     HTMLInputElement: class {},
     InputEvent: class { constructor(type, options) { this.type = type; Object.assign(this, options); } },
     KeyboardEvent: class { constructor(type, options) { this.type = type; Object.assign(this, options); } },
+    ClipboardEvent: class { constructor(type, options) { this.type = type; Object.assign(this, options); } },
+    DataTransfer: class {
+      data = new Map();
+      setData(type, value) { this.data.set(type, value); }
+      getData(type) { return this.data.get(type); }
+    },
     window: {
       getSelection: () => selection,
       setTimeout(fn, delay) { now += delay; queueMicrotask(fn); },
@@ -158,6 +172,16 @@ test('resolves Spellcheck Only through the app mention service and sends clipboa
   assert.equal(f.pluginSuggestionClicks, 1);
   assert.equal(f.pickerLookups, 0);
   assert.equal(f.composer.innerText, 'Spellcheck Only\nclipboard text');
+  assert.equal(f.send.clicks, 1);
+});
+
+test('launches from clipboard when the app picker does not list Spellcheck Only', async () => {
+  const f = fixture({ suggestionAvailable: false, acceptMentionPaste: true, externalAppChip: true });
+  await f.api.launchSpellcheck();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.pluginSelected, true);
+  assert.equal(f.pluginSuggestionClicks, 0);
+  assert.equal(f.composer.innerText, 'clipboard text');
   assert.equal(f.send.clicks, 1);
 });
 

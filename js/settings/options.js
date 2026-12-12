@@ -11,6 +11,7 @@ const addTokenButton = document.getElementById("add-token");
 const githubAccountList = document.getElementById("github-accounts");
 const githubAccountTemplate = document.getElementById("github-account-template");
 const ownerGroupsPerPageInput = document.getElementById("owner-groups-per-page");
+const enableRepositoryDashboardInput = document.getElementById("enable-repository-dashboard");
 const showRepositorySearchInput = document.getElementById("show-repository-search");
 const searchShortcutUtils = globalThis.__ghrcRepositorySearchShortcut;
 const searchShortcutButton = document.getElementById("repository-search-shortcut");
@@ -61,12 +62,15 @@ searchShortcutResetButton.addEventListener("click", () => {
 const enableCustomRepositorySearchInput = document.getElementById("enable-custom-repository-search");
 const showRepositoryTotalInput = document.getElementById("show-repository-total");
 const showBulkMergeButtonInput = document.getElementById("show-bulk-merge-button");
+const chatDispatcherProjectInput = document.getElementById("chat-dispatcher-project-url");
 const showWootenLinkSearchInput = document.getElementById("show-wooten-link-search");
 const showYoutubeSearchInput = document.getElementById("show-youtube-search");
 const pinnedRepositoryList = document.getElementById("pinned-repositories");
 const pinnedRepositoryTemplate = document.getElementById("pinned-repository-template");
 const hideDictationButtonInput = document.getElementById("hide-dictation-button");
+const hideAttachmentButtonInput = document.getElementById("hide-attachment-button");
 const preserveScrollPositionOnSendInput = document.getElementById("preserve-scroll-position-on-send");
+const ludicrousModeInput = document.getElementById("ludicrous-mode");
 const messageQueueMaxHeightPercentInput = document.getElementById("message-queue-max-height-percent");
 const hideShareLabelInput = document.getElementById("hide-share-label");
 const compactNewChatHeaderInput = document.getElementById("compact-new-chat-header");
@@ -123,8 +127,10 @@ const openExternalLinksInSplitViewInput = document.getElementById("open-external
 const openExternalLinksInSplitViewOnLeftInput = document.getElementById("open-external-links-in-split-view-on-left");
 const skipExternalSiteWarningInput = document.getElementById("skip-external-site-warning");
 const dismissHistoryRateLimitModalInput = document.getElementById("dismiss-history-rate-limit-modal");
+const showGithubProfileShortcutInput = document.getElementById("show-github-profile-shortcut");
 const hideUsageCardInput = document.getElementById("hide-usage-card");
 const hideUpgradePromotionsInput = document.getElementById("hide-upgrade-promotions");
+const hideComposerBannersInput = document.getElementById("hide-composer-banners");
 const hideScheduledRecommendationsInput = document.getElementById("hide-scheduled-recommendations");
 const blockChatgptDesktopNotificationsInput = document.getElementById("block-chatgpt-desktop-notifications");
 const hideHomeSuggestionsInput = document.getElementById("hide-home-suggestions");
@@ -439,16 +445,20 @@ async function loadSettings() {
     ownerOrder: DEFAULT_OWNER_ORDER,
     hiddenOwners: DEFAULT_HIDDEN_OWNERS,
     ownerGroupsPerPage: DEFAULT_OWNER_GROUPS_PER_PAGE,
+    hideRepositoryDashboard: false,
     showRepositorySearch: true,
     repositorySearchShortcut: searchShortcutUtils.DEFAULT,
     enableCustomRepositorySearch: false,
     showRepositoryTotal: true,
     showBulkMergeButton: true,
+    chatDispatcherProjectUrl: "",
     showWootenLinkSearch: false,
     showYoutubeSearch: true,
     pinnedRepositories: [],
     hideDictationButton: false,
+    hideAttachmentButton: false,
     preserveScrollPositionOnSend: false,
+    ludicrousMode: false,
     messageQueueMaxHeightPercent: DEFAULT_MESSAGE_QUEUE_MAX_HEIGHT_PERCENT,
     hideShareLabel: false,
     compactNewChatHeader: true,
@@ -484,8 +494,10 @@ async function loadSettings() {
     openExternalLinksInSplitView: false,
     openExternalLinksInSplitViewOnLeft: false,
     dismissHistoryRateLimitModal: true,
+    showGithubProfileShortcut: false,
     hideUsageCard: true,
     hideUpgradePromotions: true,
+    hideModelRetirementBanners: false,
     hideScheduledRecommendations: true,
     blockChatgptDesktopNotifications: true,
     hideCookiePreferences: false,
@@ -515,16 +527,20 @@ async function loadSettings() {
   renderPinnedRepositories(settings.pinnedRepositories);
   renderGithubAccounts(storedOwnerOrder, settings.hiddenOwners);
   ownerGroupsPerPageInput.value = normalizedOwnerGroupsPerPage(settings.ownerGroupsPerPage);
+  enableRepositoryDashboardInput.checked = !settings.hideRepositoryDashboard;
   showRepositorySearchInput.checked = Boolean(settings.showRepositorySearch);
   repositorySearchShortcut = searchShortcutUtils.normalize(settings.repositorySearchShortcut);
   renderRepositorySearchShortcut();
   enableCustomRepositorySearchInput.checked = Boolean(settings.enableCustomRepositorySearch);
   showRepositoryTotalInput.checked = Boolean(settings.showRepositoryTotal);
   showBulkMergeButtonInput.checked = settings.showBulkMergeButton !== false;
+  chatDispatcherProjectInput.value = settings.chatDispatcherProjectUrl || "";
   showWootenLinkSearchInput.checked = Boolean(settings.showWootenLinkSearch);
   showYoutubeSearchInput.checked = settings.showYoutubeSearch !== false;
   hideDictationButtonInput.checked = Boolean(settings.hideDictationButton);
+  hideAttachmentButtonInput.checked = settings.hideAttachmentButton === true;
   preserveScrollPositionOnSendInput.checked = Boolean(settings.preserveScrollPositionOnSend);
+  ludicrousModeInput.checked = settings.ludicrousMode === true;
   messageQueueMaxHeightPercentInput.value = normalizedMessageQueueMaxHeightPercent(settings.messageQueueMaxHeightPercent);
   hideShareLabelInput.checked = Boolean(settings.hideShareLabel);
   compactNewChatHeaderInput.checked = Boolean(settings.compactNewChatHeader);
@@ -564,8 +580,10 @@ async function loadSettings() {
   openExternalLinksInSplitViewOnLeftInput.checked = Boolean(settings.openExternalLinksInSplitViewOnLeft);
   skipExternalSiteWarningInput.checked = Boolean(settings.skipExternalSiteWarning);
   dismissHistoryRateLimitModalInput.checked = Boolean(settings.dismissHistoryRateLimitModal);
+  showGithubProfileShortcutInput.checked = settings.showGithubProfileShortcut === true;
   hideUsageCardInput.checked = settings.hideUsageCard !== false;
   hideUpgradePromotionsInput.checked = Boolean(settings.hideUpgradePromotions);
+  hideComposerBannersInput.checked = settings.hideModelRetirementBanners === true;
   hideScheduledRecommendationsInput.checked = settings.hideScheduledRecommendations !== false;
   blockChatgptDesktopNotificationsInput.checked = settings.blockChatgptDesktopNotifications !== false;
   hideHomeSuggestionsInput.checked = settings.hideHomeSuggestions !== false;
@@ -612,6 +630,12 @@ tokenList.addEventListener("input", () => {
 
 async function saveSettings() {
   if (globalThis.__ghrcSettingsContext?.active() === false) return;
+  const enteredProject = chatDispatcherProjectInput.value.trim();
+  const dispatcherProject = enteredProject ? globalThis.__ghrcDispatcherCore.projectURL(enteredProject) : "";
+  if (enteredProject && !dispatcherProject) {
+    showStatus("Enter a ChatGPT Project URL ending in /project, or leave it blank.", "error");
+    return;
+  }
   const enteredOwnerOrder = githubAccountOrderFromList();
   const hiddenOwners = hiddenOwnersFromList();
   const ownerGroupsPerPage = normalizedOwnerGroupsPerPage(ownerGroupsPerPageInput.value);
@@ -642,16 +666,20 @@ async function saveSettings() {
       ownerOrder: enteredOwnerOrder,
       hiddenOwners,
       ownerGroupsPerPage,
+      hideRepositoryDashboard: !enableRepositoryDashboardInput.checked,
       showRepositorySearch: showRepositorySearchInput.checked,
       repositorySearchShortcut: searchShortcutUtils.normalize(repositorySearchShortcut),
       enableCustomRepositorySearch: enableCustomRepositorySearchInput.checked,
       showRepositoryTotal: showRepositoryTotalInput.checked,
       showBulkMergeButton: showBulkMergeButtonInput.checked,
+      chatDispatcherProjectUrl: dispatcherProject,
       showWootenLinkSearch: showWootenLinkSearchInput.checked,
       showYoutubeSearch: showYoutubeSearchInput.checked,
       pinnedRepositories: pinnedRepositoriesFromList(),
       hideDictationButton: hideDictationButtonInput.checked,
+      hideAttachmentButton: hideAttachmentButtonInput.checked,
       preserveScrollPositionOnSend: preserveScrollPositionOnSendInput.checked,
+      ludicrousMode: ludicrousModeInput.checked,
       messageQueueMaxHeightPercent: normalizedMessageQueueMaxHeightPercent(messageQueueMaxHeightPercentInput.value),
       hideShareLabel: hideShareLabelInput.checked,
       compactNewChatHeader: compactNewChatHeaderInput.checked,
@@ -686,8 +714,10 @@ async function saveSettings() {
       openExternalLinksInSplitView: openExternalLinksInSplitViewInput.checked,
       openExternalLinksInSplitViewOnLeft: openExternalLinksInSplitViewOnLeftInput.checked,
       dismissHistoryRateLimitModal: dismissHistoryRateLimitModalInput.checked,
+      showGithubProfileShortcut: showGithubProfileShortcutInput.checked,
       hideUsageCard: hideUsageCardInput.checked,
       hideUpgradePromotions: hideUpgradePromotionsInput.checked,
+      hideModelRetirementBanners: hideComposerBannersInput.checked,
       hideScheduledRecommendations: hideScheduledRecommendationsInput.checked,
       blockChatgptDesktopNotifications: blockChatgptDesktopNotificationsInput.checked,
       hideCookiePreferences: hideCookiePreferencesInput.checked,
