@@ -249,8 +249,8 @@ test('worker card details shorten commit hashes and wrap inside the card', async
     assert.ok(!error.textContent.includes(sha), 'visible text uses the abbreviated SHA');
     assert.ok(error.title.includes(sha), 'hover text preserves the complete diagnostic');
     assert.ok(error.getAttribute('aria-label').includes(sha), 'assistive text preserves the complete diagnostic');
-    assert.match(styles, /\.worker\\{min-width:0;max-width:100%\\}/);
-    assert.match(styles, /\.worker p\\{min-width:0;max-width:100%;overflow-wrap:anywhere\\}/);
+    assert.ok(styles.includes('.worker{min-width:0;max-width:100%}'));
+    assert.ok(styles.includes('.worker p{min-width:0;max-width:100%;overflow-wrap:anywhere}'));
   } finally {
     window.close();
   }
