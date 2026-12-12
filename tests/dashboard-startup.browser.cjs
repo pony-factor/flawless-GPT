@@ -9,6 +9,28 @@ const { chromium } = require("playwright");
 
 test("cached dashboard controls and highlights mount before the host page finishes loading", { timeout: 240000 }, async (t) => {
   const checkpoint = label => console.log(`[dashboard-startup] ${label}`);
+  const trackMethod = (target, method, label) => {
+    let call = 0;
+    return new Proxy(target, {
+      get(object, property) {
+        if (property === method) {
+          return async (...args) => {
+            const name = `${label} #${++call}`;
+            checkpoint(`${name} started`);
+            const timer = setTimeout(() => checkpoint(`${name} still pending`), 5000);
+            try {
+              return await object[method](...args);
+            } finally {
+              clearTimeout(timer);
+              checkpoint(`${name} completed`);
+            }
+          };
+        }
+        const value = Reflect.get(object, property, object);
+        return typeof value === "function" ? value.bind(object) : value;
+      },
+    });
+  };
   const root = path.resolve(__dirname, "..");
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "dashboard-startup-"));
   const extension = path.join(temporary, "extension");
@@ -121,10 +143,10 @@ test("cached dashboard controls and highlights mount before the host page finish
   t.signal.addEventListener("abort", abort, { once: true });
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-    context = await chromium.launchPersistentContext(path.join(temporary, "profile"), {
+    context = trackMethod(await chromium.launchPersistentContext(path.join(temporary, "profile"), {
       executablePath: process.env.BROWSER_EXECUTABLE || "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       headless: true, args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
-    });
+    }), "close", "browser context.close");
     context.setDefaultTimeout(10000);
     context.setDefaultNavigationTimeout(10000);
     // Chromium can expose unrelated service workers in a persistent context.
@@ -133,8 +155,9 @@ test("cached dashboard controls and highlights mount before the host page finish
       const url = new URL(candidate.url());
       return url.protocol === "chrome-extension:" && url.pathname === `/${workerScript}`;
     };
-    const worker = context.serviceWorkers().find(isDashboardWorker)
+    const workerTarget = context.serviceWorkers().find(isDashboardWorker)
       || await context.waitForEvent("serviceworker", { predicate: isDashboardWorker, timeout: 10000 });
+    const worker = trackMethod(workerTarget, "evaluate", "dashboard worker.evaluate");
     // A worker target can be reported before its extension API bindings are ready.
     let storageReady = false;
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -148,7 +171,7 @@ test("cached dashboard controls and highlights mount before the host page finish
       showWootenLinkSearch: true, compactNewChatHeader: true, show2048Launcher: true,
       highlightedPages: [{ id: "saved", url: "https://example.com/", title: "Saved highlight" }],
     }));
-    const page = await context.newPage();
+    const page = trackMethod(await context.newPage(), "evaluate", "dashboard page.evaluate");
     await page.route("https://wooten.link/search-index.json", route => route.fulfill({
       status: 200,
       headers: { "access-control-allow-origin": "*" },
@@ -467,14 +490,15 @@ test("cached dashboard controls and highlights mount before the host page finish
     checkpoint("before first browser context close");
     await context.close();
     checkpoint("first browser context closed");
-    context = await chromium.launchPersistentContext(path.join(temporary, "profile"), {
+    context = trackMethod(await chromium.launchPersistentContext(path.join(temporary, "profile"), {
       executablePath: process.env.BROWSER_EXECUTABLE || "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       headless: true, args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
-    });
+    }), "close", "restarted browser context.close");
     context.setDefaultTimeout(10000);
     context.setDefaultNavigationTimeout(10000);
-    const restartedWorker = context.serviceWorkers().find(isDashboardWorker)
+    const restartedWorkerTarget = context.serviceWorkers().find(isDashboardWorker)
       || await context.waitForEvent("serviceworker", { predicate: isDashboardWorker, timeout: 10000 });
+    const restartedWorker = trackMethod(restartedWorkerTarget, "evaluate", "restarted worker.evaluate");
     // A service-worker target can appear before Chrome has exposed extension APIs.
     checkpoint("restarted worker discovered");
     let restartedStorageReady = false;
@@ -487,7 +511,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     checkpoint("restarted worker storage ready");
     await restartedWorker.evaluate(() => { globalThis.repositoriesReleased = true; });
     checkpoint("restarted worker released");
-    const restartedPage = await context.newPage();
+    const restartedPage = trackMethod(await context.newPage(), "evaluate", "restarted page.evaluate");
     await restartedPage.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "domcontentloaded" });
     checkpoint("restarted page loaded");
     const restartedWidget = restartedPage.locator("#github-repositories-for-chatgpt");
