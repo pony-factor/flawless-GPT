@@ -72,7 +72,7 @@ function githubPreviewPath(parts) {
 
 async function loadGitHubLinkPreview(value, titleOnly = false) {
   const route = githubPreviewRoute(value);
-  if (titleOnly && route.kind !== "issues") throw new Error("Expected a GitHub issue URL.");
+  if (titleOnly && !["issues", "pull"].includes(route.kind)) throw new Error("Expected a GitHub issue or pull request URL.");
   const tokens = await TokenVault.loadTokens({ refresh: true });
   // Credentials stay in this worker and are only sent to the fixed GitHub API origin.
   async function request(endpoint) {
@@ -334,7 +334,7 @@ function saveIssueTitleCacheEntry(key, entry) {
 
 async function loadCachedGitHubIssueTitle(url) {
   const route = githubPreviewRoute(url);
-  if (route.kind !== "issues") throw new Error("Expected a GitHub issue URL.");
+  if (!["issues", "pull"].includes(route.kind)) throw new Error("Expected a GitHub issue or pull request URL.");
   const key = route.endpoint.toLowerCase();
   if (pendingIssueTitles.has(key)) return pendingIssueTitles.get(key);
 

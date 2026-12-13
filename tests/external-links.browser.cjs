@@ -492,43 +492,48 @@ test('sidebar mode adds only the sidebar action and preserves normal new-tab cli
   await page.close();
 });
 
-test('pinned issue cards open in the current tab and show GitHub titles without a shelf heading or sidebar action', async () => {
-  const repository = 'organization-with-a-long-name/repository-with-a-very-long-name';
-  const issueNumber = '123456789';
-  const url = `https://github.com/${repository}/issues/${issueNumber}`;
-  const page = await fixture({ openExternalLinksInSplitView: true, pinnedIssues: [{ url }] },
-    { ok: true, title: 'Keep the conversation in place' }, false,
-    '<div id="github-repositories-for-chatgpt"></div>');
-  await page.setViewportSize({ width: 320, height: 800 });
-  await page.addStyleTag({ content: read('css/dashboard/pinned-issues.css') });
-  await page.addScriptTag({ content: read('js/dashboard/pinned-issues-model.js') });
-  await page.addScriptTag({ content: read('js/dashboard/pinned-issues.js') });
-  const shelf = page.locator('#ghrc-pinned-issues');
-  const card = shelf.getByRole('link', { name: /Keep the conversation in place/ });
-  await card.waitFor();
-  assert.equal(await card.getAttribute('href'), url);
-  assert.equal(await card.getAttribute('target'), '_self');
-  assert.equal(await shelf.getByRole('heading').count(), 0);
-  assert.equal(await shelf.getByRole('button', { name: 'Open link beside chat' }).count(), 0);
-  const subtitle = card.locator('small');
-  assert.equal(await subtitle.textContent(), `${repository} · #${issueNumber}`);
-  const layout = await subtitle.evaluate(element => {
-    const path = document.createRange();
-    path.selectNodeContents(element.firstChild);
-    const number = document.createRange();
-    number.selectNodeContents(element.querySelector('span'));
-    return {
-      pathLines: path.getClientRects().length,
-      numberLines: number.getClientRects().length,
-      fits: element.scrollWidth <= element.clientWidth,
-    };
+for (const [kind, label] of [['issues', 'Issue'], ['pull', 'PR']]) {
+  test(`pinned ${label} cards open in the current tab and show GitHub titles without a shelf heading or sidebar action`, async () => {
+    const repository = 'organization-with-a-long-name/repository-with-a-very-long-name';
+    const issueNumber = '123456789';
+    const url = `https://github.com/${repository}/${kind}/${issueNumber}`;
+    const page = await fixture({ openExternalLinksInSplitView: true, pinnedIssues: [{ url }] },
+      { ok: true, title: 'Keep the conversation in place' }, false,
+      '<div id="github-repositories-for-chatgpt"></div>');
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.addStyleTag({ content: read('css/dashboard/pinned-issues.css') });
+    await page.addScriptTag({ content: read('js/dashboard/pinned-issues-model.js') });
+    await page.addScriptTag({ content: read('js/dashboard/pinned-issues.js') });
+    const shelf = page.locator('#ghrc-pinned-issues');
+    const card = shelf.getByRole('link', { name: /Keep the conversation in place/ });
+    await card.waitFor();
+    assert.equal(await shelf.getAttribute('aria-label'), 'Pinned issues & PRs');
+    assert.ok((await page.evaluate(() => previewRequests)).some(message =>
+      message.type === 'load-github-issue-title' && message.url === url));
+    assert.equal(await card.getAttribute('href'), url);
+    assert.equal(await card.getAttribute('target'), '_self');
+    assert.equal(await shelf.getByRole('heading').count(), 0);
+    assert.equal(await shelf.getByRole('button', { name: 'Open link beside chat' }).count(), 0);
+    const subtitle = card.locator('small');
+    assert.equal(await subtitle.textContent(), `${repository} · ${label} #${issueNumber}`);
+    const layout = await subtitle.evaluate(element => {
+      const path = document.createRange();
+      path.selectNodeContents(element.firstChild);
+      const number = document.createRange();
+      number.selectNodeContents(element.querySelector('span'));
+      return {
+        pathLines: path.getClientRects().length,
+        numberLines: number.getClientRects().length,
+        fits: element.scrollWidth <= element.clientWidth,
+      };
+    });
+    assert.ok(layout.pathLines > 1);
+    assert.equal(layout.numberLines, 1);
+    assert.ok(layout.fits);
+    assert.deepEqual(page.errors, []);
+    await page.close();
   });
-  assert.ok(layout.pathLines > 1);
-  assert.equal(layout.numberLines, 1);
-  assert.ok(layout.fits);
-  assert.deepEqual(page.errors, []);
-  await page.close();
-});
+}
 
 test('image card capture handlers cannot intercept the sidebar icon', async () => {
   const page = await fixture({ openExternalLinksInSplitView: true });

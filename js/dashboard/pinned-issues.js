@@ -11,7 +11,7 @@
     const title=document.createElement("strong");
     title.textContent=a.title=model.displayTitle(issue);
     const subtitle=document.createElement("small");
-    const number=document.createElement("span");number.textContent=`· #${issue.number}`;
+    const number=document.createElement("span");number.textContent=`· ${issue.type === "pull" ? "PR " : "Issue "}#${issue.number}`;
     subtitle.append(`${issue.owner}/${issue.repository} `,number);
     a.append(title,subtitle);
     if (!issue.label && !issue.title) {
@@ -39,7 +39,7 @@
     document.getElementById(ID)?.remove();
     if(!issues.length)return;
     const section=document.createElement("section");section.id=ID;
-    section.className="ghrc-pinned-issues";section.setAttribute("aria-label","Pinned issues");
+    section.className="ghrc-pinned-issues";section.setAttribute("aria-label","Pinned issues & PRs");
     const row=document.createElement("div");row.className="ghrc-pinned-issues-row";
     row.append(...issues.map(makeLink));section.append(row);
     sync(widget,section);

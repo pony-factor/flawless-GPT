@@ -79,7 +79,15 @@ test('settings can request just an issue title without loading preview details',
   assert.deepEqual(Object.keys(result).sort(), ['ok', 'title']);
   assert.equal(result.title, 'Keep the conversation in place');
   assert.deepEqual(requests, ['https://api.github.com/repos/owner/repo/issues/42']);
-  await assert.rejects(f.context.loadGitHubLinkPreview('https://github.com/owner/repo/pull/42', true), /Expected a GitHub issue/);
+  const pr = await new Promise(resolve => {
+    const accepted = f.listener({ type: 'load-github-issue-title', url: 'https://github.com/owner/repo/pull/42' },
+      { id: 'extension', url: 'chrome-extension://extension/options.html#dashboard' }, resolve);
+    assert.equal(accepted, true);
+  });
+  assert.deepEqual(Object.keys(pr).sort(), ['ok', 'title']);
+  assert.equal(pr.title, 'Keep the conversation in place');
+  assert.deepEqual(requests, ['https://api.github.com/repos/owner/repo/issues/42', 'https://api.github.com/repos/owner/repo/pulls/42']);
+  await assert.rejects(f.context.loadGitHubLinkPreview('https://github.com/owner/repo', true), /Expected a GitHub issue or pull request/);
 });
 
 test('issue titles are shared across concurrent callers and survive a worker restart', async () => {
