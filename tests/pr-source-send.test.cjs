@@ -42,6 +42,12 @@ test("request a sourced branch pony profile only after confirmed publication", (
   assert.match(prompt, /actual PR head branch name/);
   assert.match(prompt, /recognizable appearance, naming history, speaking status, and notable appearances/);
   assert.match(prompt, /original artist or production attribution/);
+  assert.match(prompt, /native, swipeable inline image gallery or carousel/);
+  assert.match(prompt, /see the actual images immediately without opening individual links/);
+  assert.match(prompt, /Do not substitute a list of links, image placeholders, or a Markdown-linked thumbnail grid/);
+  assert.match(prompt, /If the native gallery is unavailable, embed each verified direct HTTPS image inline/);
+  assert.match(prompt, /only as a fallback/);
+  assert.match(prompt, /do not use the post-page URL as the image source/);
   assert.match(prompt, /never add the profile to its title, description, comments, or repository files/);
   assert.match(prompt, /Do not delay publication for the profile/);
   assert.ok(prompt.indexOf("After GitHub confirms") < prompt.indexOf("<details>"));
