@@ -8,6 +8,8 @@
   const CONVERSATION_REQUEST = "Use this conversation as my PR request. If the intended change or target repository is unclear, ask me before proceeding.";
   const BUTTON_ID = "ghrc-pr-source-send-button";
   const TITLE = "Share conversation and send PR request";
+  const BRANCH_BUTTON_ID = "ghrc-branch-send-button";
+  const BRANCH_PROMPT = "Do on a branch";
 
   function validShareUrl(value) {
     const url = String(value || "").trim();
@@ -69,6 +71,72 @@
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   let pending = null;
   let scheduled = false;
+  let showBranchSend = false;
+  let branchSending = false;
+  let preferenceRevision = 0;
+  const storage = globalThis.chrome?.storage;
+
+  function branchChat() {
+    return sharePath() && new URLSearchParams(location.search).get("temporary-chat") !== "true";
+  }
+
+  function onBranchPreference(changes, area) {
+    if (area !== "local" || !changes.showBranchSendButton) return;
+    preferenceRevision++;
+    showBranchSend = changes.showBranchSendButton.newValue === true;
+    scheduleMount();
+  }
+
+  async function loadBranchPreference() {
+    const revision = preferenceRevision;
+    try {
+      const settings = await storage?.local?.get({ showBranchSendButton: false });
+      if (!context.active() || revision !== preferenceRevision) return;
+      showBranchSend = settings?.showBranchSendButton === true;
+      scheduleMount();
+    } catch (error) { context.handleError(error); }
+  }
+
+  async function sendBranch(event) {
+    if (!event.isTrusted || !context.active() || !showBranchSend || !branchChat()
+      || pending || branchSending || !queue()?.sendClipboardText) return;
+    const route = location.href;
+    branchSending = true;
+    scheduleMount();
+    try {
+      const sent = await queue().sendClipboardText(BRANCH_PROMPT);
+      if (!sent && context.active() && location.href === route) {
+        window.alert("Branch request was not confirmed. Check the chat or queue before retrying.");
+      }
+    } catch (error) {
+      context.handleError(error);
+    } finally {
+      branchSending = false;
+      scheduleMount();
+    }
+  }
+
+  function mountBranch(prButton) {
+    let button = document.getElementById(BRANCH_BUTTON_ID);
+    if (!showBranchSend || !branchChat() || !prButton?.parentElement || !queue()?.sendClipboardText) {
+      button?.remove();
+      return;
+    }
+    if (!button) {
+      button = document.createElement("button");
+      button.id = BRANCH_BUTTON_ID;
+      button.type = "button";
+      button.title = BRANCH_PROMPT;
+      button.setAttribute("aria-label", BRANCH_PROMPT);
+      button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9M18 7.5a12 12 0 0 1-12 9"/></svg>';
+      button.addEventListener("mousedown", event => event.preventDefault());
+      button.addEventListener("click", event => void sendBranch(event));
+    }
+    if (button.nextElementSibling !== prButton || button.parentElement !== prButton.parentElement) {
+      prButton.before(button);
+    }
+    button.disabled = Boolean(pending || branchSending);
+  }
 
   function displayedUrl(dialog) {
     if (!dialog) return "";
@@ -90,7 +158,7 @@
   }
 
   async function start(event) {
-    if (!event.isTrusted || pending || !context.active()) return;
+    if (!event.isTrusted || pending || branchSending || !context.active()) return;
     if (!sharePath()) {
       window.alert("Start a saved ChatGPT conversation before sharing it for a PR.");
       return;
@@ -234,7 +302,7 @@
     const composer = queue()?.findComposerInput?.();
     const anchor = queue()?.findActionButton?.(composer);
     let button = document.getElementById(BUTTON_ID);
-    if (!anchor?.parentElement) { button?.remove(); return; }
+    if (!anchor?.parentElement) { button?.remove(); mountBranch(null); return; }
     if (!button) {
       button = document.createElement("button");
       button.id = BUTTON_ID;
@@ -248,7 +316,8 @@
     // Other composer controls manage their own adjacency to Send. Insert once
     // per host rather than competing with their observers for the same slot.
     if (button.parentElement !== anchor.parentElement) anchor.parentElement.prepend(button);
-    if (button.disabled !== Boolean(pending)) button.disabled = Boolean(pending);
+    if (button.disabled !== Boolean(pending || branchSending)) button.disabled = Boolean(pending || branchSending);
+    mountBranch(button);
   }
 
   function scheduleMount() {
@@ -257,6 +326,8 @@
     requestAnimationFrame(mount);
   }
 
+  storage?.onChanged?.addListener(onBranchPreference);
+  void loadBranchPreference();
   document.addEventListener("click", onCopy, true);
   window.addEventListener("ghrc:route-change", scheduleMount);
   const observer = new MutationObserver(scheduleMount);
@@ -267,6 +338,8 @@
     observer.disconnect();
     document.removeEventListener("click", onCopy, true);
     window.removeEventListener("ghrc:route-change", scheduleMount);
+    storage?.onChanged?.removeListener(onBranchPreference);
+    document.getElementById(BRANCH_BUTTON_ID)?.remove();
     document.getElementById(BUTTON_ID)?.remove();
   });
   scheduleMount();

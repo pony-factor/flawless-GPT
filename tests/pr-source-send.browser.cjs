@@ -87,3 +87,53 @@ for (const ludicrousMode of [false, true]) {
     });
   }
 }
+
+test("opt-in branch shortcut precedes PR, sends a separate prompt, and stays out of new chats", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route("https://chatgpt.com/**", route => route.fulfill({
+      contentType: "text/html",
+      body: '<textarea>Keep this draft</textarea><div><button id="send">Send</button></div>',
+    }));
+    await page.goto(`https://chatgpt.com/c/${chatId}`);
+    await page.evaluate(() => {
+      const composer = document.querySelector("textarea");
+      window.sent = [];
+      window.chrome = { storage: {
+        local: { get: async defaults => defaults },
+        onChanged: { addListener(fn) { window.changePreference = fn; }, removeListener() {} },
+      } };
+      window.__ghrcExtensionContext = { active: () => true, onStop() {}, handleError(error) { throw error; } };
+      window.__ghrcMessageQueue = {
+        findComposerInput: () => composer,
+        findActionButton: () => document.querySelector("#send"),
+        sendClipboardText: text => { window.sent.push(text); return true; },
+      };
+    });
+    await page.addScriptTag({ path: path.join(__dirname, "../js/composer/pr-source-send.js") });
+    const pr = page.getByRole("button", { name: "Share conversation and send PR request" });
+    const branch = page.getByRole("button", { name: "Do on a branch", exact: true });
+    await pr.waitFor();
+    assert.equal(await branch.count(), 0);
+    await page.evaluate(() => window.changePreference({ showBranchSendButton: { newValue: true } }, "local"));
+    await branch.waitFor();
+    assert.equal(await branch.evaluate(node => node.nextElementSibling.id), "ghrc-pr-source-send-button");
+    await branch.click();
+    assert.deepEqual(await page.evaluate(() => window.sent), ["Do on a branch"]);
+    assert.equal(await page.locator("textarea").inputValue(), "Keep this draft");
+    await page.evaluate(() => {
+      history.pushState({}, "", "/");
+      window.dispatchEvent(new Event("ghrc:route-change"));
+    });
+    await branch.waitFor({ state: "detached" });
+    await page.evaluate(id => {
+      history.pushState({}, "", "/c/" + id);
+      window.dispatchEvent(new Event("ghrc:route-change"));
+    }, chatId);
+    await branch.waitFor();
+    await page.evaluate(() => window.changePreference({ showBranchSendButton: { newValue: false } }, "local"));
+    await branch.waitFor({ state: "detached" });
+  } finally {
+    await page.close();
+  }
+});

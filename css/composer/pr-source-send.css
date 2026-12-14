@@ -1,4 +1,5 @@
-#ghrc-pr-source-send-button {
+#ghrc-pr-source-send-button,
+#ghrc-branch-send-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -13,21 +14,25 @@
   cursor: pointer;
 }
 
-#ghrc-pr-source-send-button:hover:not(:disabled) {
+#ghrc-pr-source-send-button:hover:not(:disabled),
+#ghrc-branch-send-button:hover:not(:disabled) {
   background: color-mix(in srgb, currentColor 12%, transparent);
 }
 
-#ghrc-pr-source-send-button:focus-visible {
+#ghrc-pr-source-send-button:focus-visible,
+#ghrc-branch-send-button:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
 
-#ghrc-pr-source-send-button:disabled {
+#ghrc-pr-source-send-button:disabled,
+#ghrc-branch-send-button:disabled {
   opacity: .55;
   cursor: wait;
 }
 
-#ghrc-pr-source-send-button svg {
+#ghrc-pr-source-send-button svg,
+#ghrc-branch-send-button svg {
   height: 19px;
   width: 19px;
   fill: none;
@@ -35,6 +40,10 @@
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+#ghrc-branch-send-button {
+  color: var(--text-primary, currentColor);
 }
 
 #ghrc-pr-source-confirmation {
