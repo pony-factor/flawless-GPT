@@ -70,6 +70,7 @@ const pinnedRepositoryTemplate = document.getElementById("pinned-repository-temp
 const hideDictationButtonInput = document.getElementById("hide-dictation-button");
 const hideAttachmentButtonInput = document.getElementById("hide-attachment-button");
 const preserveScrollPositionOnSendInput = document.getElementById("preserve-scroll-position-on-send");
+const showBranchSendButtonInput = document.getElementById("show-branch-send-button");
 const ludicrousModeInput = document.getElementById("ludicrous-mode");
 const messageQueueMaxHeightPercentInput = document.getElementById("message-queue-max-height-percent");
 const hideShareLabelInput = document.getElementById("hide-share-label");
@@ -458,6 +459,7 @@ async function loadSettings() {
     hideDictationButton: false,
     hideAttachmentButton: false,
     preserveScrollPositionOnSend: false,
+    showBranchSendButton: false,
     ludicrousMode: false,
     messageQueueMaxHeightPercent: DEFAULT_MESSAGE_QUEUE_MAX_HEIGHT_PERCENT,
     hideShareLabel: false,
@@ -540,6 +542,7 @@ async function loadSettings() {
   hideDictationButtonInput.checked = Boolean(settings.hideDictationButton);
   hideAttachmentButtonInput.checked = settings.hideAttachmentButton === true;
   preserveScrollPositionOnSendInput.checked = Boolean(settings.preserveScrollPositionOnSend);
+  showBranchSendButtonInput.checked = settings.showBranchSendButton === true;
   ludicrousModeInput.checked = settings.ludicrousMode === true;
   messageQueueMaxHeightPercentInput.value = normalizedMessageQueueMaxHeightPercent(settings.messageQueueMaxHeightPercent);
   hideShareLabelInput.checked = Boolean(settings.hideShareLabel);
@@ -679,6 +682,7 @@ async function saveSettings() {
       hideDictationButton: hideDictationButtonInput.checked,
       hideAttachmentButton: hideAttachmentButtonInput.checked,
       preserveScrollPositionOnSend: preserveScrollPositionOnSendInput.checked,
+      showBranchSendButton: showBranchSendButtonInput.checked,
       ludicrousMode: ludicrousModeInput.checked,
       messageQueueMaxHeightPercent: normalizedMessageQueueMaxHeightPercent(messageQueueMaxHeightPercentInput.value),
       hideShareLabel: hideShareLabelInput.checked,
