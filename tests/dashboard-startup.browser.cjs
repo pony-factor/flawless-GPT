@@ -196,10 +196,13 @@ test("cached dashboard controls and highlights mount before the host page finish
     const plus = fixture.locator("button").first();
     const upload = fixture.locator('input[type="file"]');
     const remove = fixture.getByRole("button", { name: "Remove attachment" });
+    const prompt = page.locator("#prompt-textarea");
+    const originalInset = await prompt.evaluate(element => getComputedStyle(element).paddingInlineStart);
     await plus.waitFor({ state: "visible" });
     await worker.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: true }));
     await plus.waitFor({ state: "hidden" });
     assert.equal(await plus.count(), 1);
+    assert.equal(await prompt.evaluate(element => getComputedStyle(element).paddingInlineStart), "8px");
     assert.equal(await upload.isEnabled(), true);
     assert.equal(await upload.isVisible(), true);
     assert.equal(await remove.isVisible(), true);
@@ -212,6 +215,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     await plus.waitFor({ state: "hidden" });
     await worker.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: false }));
     await plus.waitFor({ state: "visible" });
+    assert.equal(await prompt.evaluate(element => getComputedStyle(element).paddingInlineStart), originalInset);
     await fixture.evaluate(element => element.remove());
     const bulkMerge = page.locator(".ghrc-chat-dispatcher");
     assert.equal(await bulkMerge.count(), 1, "bulk merge stays enabled for existing users");
