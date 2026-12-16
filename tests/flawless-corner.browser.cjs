@@ -100,7 +100,14 @@ test('compact homepage removes the floating mascot and restores the native contr
 
 test('compact homepage keeps the pony over the app-shell logo', async () => {
   const page = await fixture({
-    html: `<style>body{margin:0}nav{position:fixed;width:52px;height:100vh}button{width:44px;height:44px}</style>
+    html: `<style>
+      body{margin:0}
+      aside{position:fixed;width:52px;height:100vh;transition:width 300ms linear}
+      aside.expanded{width:240px}
+      nav{display:flex;min-height:100%;justify-content:flex-end}
+      button{width:44px;height:44px}
+      #logo{position:absolute;right:4px;top:4px}
+    </style>
       <aside id="app-shell-sidebar"><nav aria-label="Show sidebar">
         <button class="absolute inset-0" aria-controls="app-shell-sidebar" aria-expanded="false" aria-label="Show sidebar"></button>
         <button id="logo" aria-controls="app-shell-sidebar" aria-expanded="false" aria-label="Show sidebar"><svg width="20" height="20"></svg></button>
@@ -114,10 +121,26 @@ test('compact homepage keeps the pony over the app-shell logo', async () => {
     assert.equal(await page.locator('#logo svg').isVisible(), false);
     const logo = await page.locator('#logo').boundingBox();
     const icon = await mascot.boundingBox();
-    assert.equal(icon.x, Math.round(logo.x + (logo.width - icon.width) / 2));
-    assert.equal(icon.y, Math.round(logo.y + (logo.height - icon.height) / 2));
+    assert.equal(icon.x, logo.x + (logo.width - icon.width) / 2);
+    assert.equal(icon.y, logo.y + (logo.height - icon.height) / 2);
     await mascot.click();
     assert.equal(await page.evaluate(() => window.newChats), 1);
+    const positions = await page.evaluate(() => {
+      const sidebar = document.getElementById('app-shell-sidebar');
+      const mascot = document.getElementById('ghrc-flawless-corner');
+      sidebar.classList.add('expanded');
+      const [transition] = sidebar.getAnimations();
+      transition.pause();
+      return [0, 100, 200, 300].map(time => {
+        transition.currentTime = time;
+        const sidebarRight = sidebar.getBoundingClientRect().right;
+        const iconRight = mascot.getBoundingClientRect().right;
+        return { sidebarRight, gap: sidebarRight - iconRight };
+      });
+    });
+    assert.equal(positions[0].sidebarRight, 52);
+    assert.equal(positions.at(-1).sidebarRight, 240);
+    for (const position of positions) assert.equal(position.gap, 9.5);
     assert.deepEqual(page.errors, []);
   } finally {
     await page.close();

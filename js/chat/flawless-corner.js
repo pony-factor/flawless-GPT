@@ -137,8 +137,9 @@
     }
 
     clearToolbarMascot();
+    const sidebar = headerToggle.closest('#app-shell-sidebar');
     if (location.pathname === "/" && document.documentElement.hasAttribute(COMPACT_HEADER_ATTR)
-      && !headerToggle.closest('#app-shell-sidebar')) {
+      && !sidebar) {
       clearLegacyMascot();
       return;
     }
@@ -156,10 +157,15 @@
         event.preventDefault();
         native.click();
       });
-      document.body.append(link);
     }
     const collapsed = headerToggle.matches(TOGGLE_SELECTOR);
-    centerOverToggle(headerToggle);
+    const host = sidebar || document.body;
+    if (link.parentElement !== host) {
+      link.style.removeProperty("left");
+      link.style.removeProperty("top");
+      host.append(link);
+    }
+    if (!sidebar) centerOverToggle(headerToggle);
     concealSidebarWordmark(headerToggle);
     for (const toggle of headerControls) {
       toggle.classList.add("ghrc-flawless-logo-button");
