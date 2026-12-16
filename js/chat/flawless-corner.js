@@ -159,13 +159,14 @@
       });
     }
     const collapsed = headerToggle.matches(TOGGLE_SELECTOR);
-    const host = sidebar || document.body;
+    const animatedPanel = sidebar?.closest('aside.app-shell-left-panel');
+    const host = animatedPanel || document.body;
     if (link.parentElement !== host) {
       link.style.removeProperty("left");
       link.style.removeProperty("top");
       host.append(link);
     }
-    if (!sidebar) centerOverToggle(headerToggle);
+    if (!animatedPanel) centerOverToggle(headerToggle);
     concealSidebarWordmark(headerToggle);
     for (const toggle of headerControls) {
       toggle.classList.add("ghrc-flawless-logo-button");

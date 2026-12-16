@@ -17,9 +17,9 @@
   z-index: 75;
 }
 
-/* The app shell animates the sidebar width. Both native controls sit in a
-   52px slot along its right edge, so the pony can move with that edge. */
-#app-shell-sidebar > #ghrc-flawless-corner {
+/* The outer panel animates its width and clips a full-width inner sidebar.
+   Both native controls sit in a 52px slot at the outer panel's right edge. */
+.app-shell-left-panel > #ghrc-flawless-corner {
   left: auto;
   position: absolute;
   right: calc((52px - 33px) / 2);

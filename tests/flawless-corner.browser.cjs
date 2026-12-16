@@ -102,17 +102,18 @@ test('compact homepage keeps the pony over the app-shell logo', async () => {
   const page = await fixture({
     html: `<style>
       body{margin:0}
-      aside{position:fixed;width:52px;height:100vh;transition:width 300ms linear}
+      aside{position:fixed;width:52px;height:100vh;transition:width 300ms linear;overflow:hidden}
       aside.expanded{width:240px}
-      nav{display:flex;min-height:100%;justify-content:flex-end}
+      #app-shell-sidebar{position:relative;width:240px;height:100%}
+      nav{display:flex;width:52px;min-height:100%;justify-content:flex-end}
       button{width:44px;height:44px}
-      #logo{position:absolute;right:4px;top:4px}
+      #logo{position:absolute;left:4px;top:4px}
     </style>
-      <aside id="app-shell-sidebar"><nav aria-label="Show sidebar">
+      <aside class="app-shell-left-panel"><div id="app-shell-sidebar"><nav aria-label="Show sidebar">
         <button class="absolute inset-0" aria-controls="app-shell-sidebar" aria-expanded="false" aria-label="Show sidebar"></button>
         <button id="logo" aria-controls="app-shell-sidebar" aria-expanded="false" aria-label="Show sidebar"><svg width="20" height="20"></svg></button>
         <button aria-label="New chat" onclick="window.newChats=(window.newChats||0)+1">New chat</button>
-      </nav></aside><main></main>`,
+      </nav></div></aside><main></main>`,
   });
   try {
     await page.evaluate(() => document.documentElement.setAttribute('data-ghrc-compact-header', 'true'));
@@ -123,10 +124,14 @@ test('compact homepage keeps the pony over the app-shell logo', async () => {
     const icon = await mascot.boundingBox();
     assert.equal(icon.x, logo.x + (logo.width - icon.width) / 2);
     assert.equal(icon.y, logo.y + (logo.height - icon.height) / 2);
+    assert.equal(await mascot.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    }), true);
     await mascot.click();
     assert.equal(await page.evaluate(() => window.newChats), 1);
     const positions = await page.evaluate(() => {
-      const sidebar = document.getElementById('app-shell-sidebar');
+      const sidebar = document.querySelector('.app-shell-left-panel');
       const mascot = document.getElementById('ghrc-flawless-corner');
       sidebar.classList.add('expanded');
       const [transition] = sidebar.getAnimations();
