@@ -4,6 +4,14 @@
 
   const EDITOR = '#prompt-textarea, [data-composer-markdown][contenteditable="true"]';
   const TURNS = '[data-message-author-role], [data-content-search-unit-key$=":user"], [data-content-search-unit-key$=":assistant"]';
+  const ATTACHMENTS = [
+    '[data-testid*="attachment" i]:not([data-testid="composer-attachment-button"], [data-testid="composer-attachments"])',
+    '[data-testid="composer-attachments"]:has(> *)',
+    '[data-composer-attachments]:has(> *)',
+    '[data-testid*="file-preview" i]',
+    '[data-filename]',
+    '[data-file-name]',
+  ].join(', ');
   const BOOT_ATTR = 'data-ghrc-homepage-booting';
   const EDIT_EVENTS = ['beforeinput', 'input', 'paste', 'drop', 'compositionstart'];
   const WATCH_MS = 15000;
@@ -82,7 +90,8 @@
     // Only actual embedded content should keep a restored draft protected.
     if (input.querySelector('[app-mention-path], [data-prompt-link-href], img')
       || [...input.querySelectorAll('[contenteditable="false"]')].some(node => !node.closest('.ProseMirror-widget'))
-      || form.querySelector('[data-testid*="attachment" i], [data-testid*="file-preview" i], [app-mention-path], blockquote')
+      || form.querySelector(ATTACHMENTS)
+      || form.querySelector('[app-mention-path], blockquote')
       || [...form.querySelectorAll('input[type="file"]')].some(field => field.files?.length)) {
       disarm();
       return;

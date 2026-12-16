@@ -3,6 +3,35 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
+test('a new window clears the restored draft with the attachment button and an empty attachment area', async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE });
+  try {
+    const context = await browser.newContext();
+    await context.route('https://chatgpt.com/**', route => route.fulfill({
+      contentType: 'text/html',
+      body: `<form><div data-testid="composer-attachments"></div>
+        <div id="prompt-textarea" contenteditable="true"><p>Restored draft</p></div>
+        <button type="button" data-testid="composer-attachment-button">Add files and more</button>
+      </form>`,
+    }));
+    const source = await context.newPage();
+    await source.goto('https://chatgpt.com/c/original');
+    const opened = source.waitForEvent('popup');
+    await source.evaluate(() => { window.open('/', '_blank', 'popup'); });
+    const fresh = await opened;
+    await fresh.waitForLoadState();
+    await fresh.evaluate(() => {
+      window.__ghrcExtensionContext = { active: () => true, onStop() {} };
+    });
+    await fresh.addScriptTag({ path: path.join(__dirname, '../js/composer/fresh-chat-draft.js') });
+    await fresh.waitForFunction(() => document.querySelector('#prompt-textarea')?.textContent === '', null, { timeout: 2500 });
+    assert.equal(await source.locator('#prompt-textarea').textContent(), 'Restored draft');
+    assert.equal(await fresh.getByRole('button', { name: 'Add files and more' }).isVisible(), true);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('native Chromium deletion, focus preservation, and repeat New Chat', async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE });
   try {
