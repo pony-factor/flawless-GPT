@@ -137,7 +137,8 @@
     }
 
     clearToolbarMascot();
-    if (location.pathname === "/" && document.documentElement.hasAttribute(COMPACT_HEADER_ATTR)) {
+    if (location.pathname === "/" && document.documentElement.hasAttribute(COMPACT_HEADER_ATTR)
+      && !headerToggle.closest('#app-shell-sidebar')) {
       clearLegacyMascot();
       return;
     }

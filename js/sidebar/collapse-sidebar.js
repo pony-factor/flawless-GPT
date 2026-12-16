@@ -94,26 +94,30 @@
   function libraryControl() {
     const candidates = document.querySelectorAll('a[href], button, [role="button"]');
     for (const candidate of candidates) {
-      const bounds = visibleBounds(candidate);
-      if (!bounds || bounds.left > EDGE_HOTSPOT_WIDTH + 24) continue;
       const labels = [
         candidate.getAttribute("aria-label"),
         candidate.getAttribute("title"),
         candidate.textContent,
       ].filter(Boolean).map(label => label.trim().toLowerCase());
-      const pathname = pathnameFor(candidate);
-      if (pathname === "/library" || labels.includes("library")) return { element: candidate, bounds };
+      if (!labels.includes("library") && pathnameFor(candidate) !== "/library") continue;
+      const bounds = visibleBounds(candidate);
+      if (bounds && bounds.left <= EDGE_HOTSPOT_WIDTH + 24) return bounds;
     }
     return null;
   }
 
   function pointerInRevealHotspot() {
-    if (!pointer.inside || pointer.x < 0 || pointer.x > EDGE_HOTSPOT_WIDTH) return false;
+    if (!pointer.inside || pointer.x < 0 || pointer.x > EDGE_HOTSPOT_WIDTH + 24
+      || pointer.y < 0 || pointer.y >= window.innerHeight) return false;
     const library = libraryControl();
-    // The entire left rail below Library is a hover target, even when there
-    // are no preset icons or the pointer is near the bottom of the viewport.
-    return Boolean(library && pointer.y >= library.bounds.bottom
-      && pointer.y < window.innerHeight);
+    if (library) return pointer.x <= EDGE_HOTSPOT_WIDTH && pointer.y >= library.bottom;
+
+    // The current app shell may have no Library link. Use its collapsed
+    // sidebar rail, including the space below its navigation buttons.
+    const rail = document.querySelector('#app-shell-sidebar nav:has(button[aria-controls="app-shell-sidebar"][aria-expanded="false"])');
+    const bounds = visibleBounds(rail);
+    return Boolean(bounds && pointer.x >= bounds.left && pointer.x <= bounds.left + EDGE_HOTSPOT_WIDTH
+      && pointer.y >= bounds.top && pointer.y < bounds.bottom);
   }
 
   function scheduleReveal() {
@@ -165,6 +169,8 @@
   }
 
   function sidebarFor(toggleButton) {
+    const controlledSidebar = document.getElementById(toggleButton.getAttribute('aria-controls'));
+    if (sidebarLike(controlledSidebar)) return controlledSidebar;
     const semanticSidebar = toggleButton.closest(
       'aside, nav, [data-testid*="sidebar"], [data-testid*="navigation"]',
     );

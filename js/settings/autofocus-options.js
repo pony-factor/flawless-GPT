@@ -50,7 +50,7 @@
       <input id="hover-reveal-sidebar" type="checkbox" />
       <span>
         <strong>Reveal sidebar on hover</strong>
-        <small>Hover anywhere along the left rail below Library, down to the bottom of the window, to reveal the sidebar. It stays open while you use the sidebar or its menus, then collapses when you move away.</small>
+        <small>Hover along the left rail to reveal the sidebar. On layouts with Library, hover below it. The sidebar stays open while you use it or its menus, then collapses when you move away.</small>
       </span>
     `;
     const dictationPreference = document.getElementById("hide-dictation-button")?.closest("label.preference");

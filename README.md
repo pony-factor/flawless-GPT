@@ -84,6 +84,9 @@ is off by default. Enable it to reveal the sidebar by holding the mouse in the
 leftmost 64 pixels, anywhere from directly below **Library** to the bottom
 of the viewport, for 650 milliseconds.
 
+On ChatGPT layouts without Library, hover along the collapsed sidebar rail
+for the same delay.
+
 The reveal area covers the entire remaining left rail, even below the last
 preset icon or when no preset icons exist. Hovering Library itself or the
 left edge above Library does not trigger the reveal.
