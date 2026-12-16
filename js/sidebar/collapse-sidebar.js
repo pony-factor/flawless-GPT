@@ -91,7 +91,7 @@
     }
   }
 
-  function libraryControl() {
+  function libraryBounds() {
     const candidates = document.querySelectorAll('a[href], button, [role="button"]');
     for (const candidate of candidates) {
       const labels = [
@@ -109,7 +109,7 @@
   function pointerInRevealHotspot() {
     if (!pointer.inside || pointer.x < 0 || pointer.x > EDGE_HOTSPOT_WIDTH + 24
       || pointer.y < 0 || pointer.y >= window.innerHeight) return false;
-    const library = libraryControl();
+    const library = libraryBounds();
     if (library) return pointer.x <= EDGE_HOTSPOT_WIDTH && pointer.y >= library.bottom;
 
     // The current app shell may have no Library link. Use its collapsed

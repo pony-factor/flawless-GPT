@@ -98,6 +98,32 @@ test('compact homepage removes the floating mascot and restores the native contr
   }
 });
 
+test('compact homepage keeps the pony over the app-shell logo', async () => {
+  const page = await fixture({
+    html: `<style>body{margin:0}nav{position:fixed;width:52px;height:100vh}button{width:44px;height:44px}</style>
+      <aside id="app-shell-sidebar"><nav aria-label="Show sidebar">
+        <button class="absolute inset-0" aria-controls="app-shell-sidebar" aria-expanded="false" aria-label="Show sidebar"></button>
+        <button id="logo" aria-controls="app-shell-sidebar" aria-expanded="false" aria-label="Show sidebar"><svg width="20" height="20"></svg></button>
+        <button aria-label="New chat" onclick="window.newChats=(window.newChats||0)+1">New chat</button>
+      </nav></aside><main></main>`,
+  });
+  try {
+    await page.evaluate(() => document.documentElement.setAttribute('data-ghrc-compact-header', 'true'));
+    const mascot = page.locator('#ghrc-flawless-corner');
+    await mascot.waitFor({ timeout: 2500 });
+    assert.equal(await page.locator('#logo svg').isVisible(), false);
+    const logo = await page.locator('#logo').boundingBox();
+    const icon = await mascot.boundingBox();
+    assert.equal(icon.x, Math.round(logo.x + (logo.width - icon.width) / 2));
+    assert.equal(icon.y, Math.round(logo.y + (logo.height - icon.height) / 2));
+    await mascot.click();
+    assert.equal(await page.evaluate(() => window.newChats), 1);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 test('mascot animates in place on hover and returns to its still frame on exit', async () => {
   const page = await fixture();
   const mascot = page.locator('#ghrc-flawless-corner');
@@ -271,4 +297,3 @@ test('visibility checks avoid computed-style resolution', async () => {
     await page.close();
   }
 });
-

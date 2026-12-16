@@ -5,7 +5,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 let browser;
-before(async () => { browser = await chromium.launch({headless:true}); });
+before(async () => { browser = await chromium.launch({headless:true, executablePath:process.env.BROWSER_EXECUTABLE}); });
 after(async () => { await browser?.close(); });
 async function fixture({labels=['Show sidebar','Hide sidebar'], enabled=true, expanded=false, delay=0, storageDelay=0, duplicate=false, mouseOnly=false, pausedFrames=false, ignoreExitOutEvents=false, routePath="/"}={}) {
   const page = await browser.newPage();
@@ -32,10 +32,11 @@ async function fixture({labels=['Show sidebar','Hide sidebar'], enabled=true, ex
     if(delay)setTimeout(()=>{button.disabled=false},delay);
     button.addEventListener('click',()=>{
       window.clicks++;
-      const sidebar=button.parentElement;
+      const sidebar=button.closest('aside');
       const expanded=sidebar.dataset.expanded!=='true';
       sidebar.dataset.expanded=String(expanded);
       button.setAttribute('aria-label', labels[expanded?1:0]);
+      if (button.hasAttribute('aria-expanded')) button.setAttribute('aria-expanded', String(expanded));
     });
     window.chrome={runtime:{id:'fixture'},storage:{local:{get:async defaults=>{
       if(storageDelay) await new Promise(resolve=>setTimeout(resolve,storageDelay));
@@ -185,6 +186,34 @@ test('collapsed reveal covers the entire left rail below Library, not the area a
   assert.equal(await page.evaluate(()=>clicks),6);
   assert.deepEqual(page.errors,[]);
   await page.close();
+});
+test('the ChatGPT app-shell rail reveals without a Library shortcut', async () => {
+  const page = await fixture();
+  try {
+    await page.evaluate(() => {
+      const sidebar = document.querySelector('aside');
+      sidebar.id = 'app-shell-sidebar';
+      const toggle = document.getElementById('toggle');
+      toggle.setAttribute('aria-controls', sidebar.id);
+      toggle.setAttribute('aria-expanded', 'false');
+      const rail = document.createElement('nav');
+      rail.setAttribute('aria-label', 'Show sidebar');
+      rail.style.height = '100%';
+      rail.append(toggle);
+      sidebar.replaceChildren(rail);
+    });
+    await page.mouse.move(12, 300);
+    await page.waitForFunction(() => document.querySelector('aside').dataset.expanded === 'true', null, { timeout: 2500 });
+    await page.mouse.move(230, 300);
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('aside').getAttribute('data-expanded'), 'true');
+    await page.mouse.move(500, 300);
+    await page.waitForFunction(() => document.querySelector('aside').dataset.expanded === 'false');
+    assert.equal(await page.evaluate(() => clicks), 2);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
 });
 test('rail hover survives changed preset URL shapes',async()=>{
   const page=await fixture();
