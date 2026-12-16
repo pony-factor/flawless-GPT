@@ -17,6 +17,15 @@
   z-index: 75;
 }
 
+/* The outer panel animates its width and clips a full-width inner sidebar.
+   Both native controls sit in a 52px slot at the outer panel's right edge. */
+.app-shell-left-panel > #ghrc-flawless-corner {
+  left: auto;
+  position: absolute;
+  right: calc((52px - 33px) / 2);
+  top: calc((52px - 33px) / 2);
+}
+
 #ghrc-flawless-corner img {
   border: 0;
   display: block;
