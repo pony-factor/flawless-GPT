@@ -14,3 +14,11 @@ html[data-ghrc-hide-attachment] :is(
 ) :is(button[aria-label^="Add photos" i], button[aria-label="Add files" i], button[aria-label="Attach files" i]) {
   display: none !important;
 }
+
+/* Keep a small text inset when the leading attachment control is hidden. */
+html[data-ghrc-hide-attachment] :is(
+  #prompt-textarea,
+  [data-composer-markdown][contenteditable="true"]:not(#prompt-textarea *):not(:has(#prompt-textarea))
+) {
+  padding-inline-start: 8px !important;
+}
