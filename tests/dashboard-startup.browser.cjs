@@ -32,10 +32,24 @@ test("cached dashboard controls and highlights mount before the host page finish
     content_scripts: scripts,
     web_accessible_resources: [{ resources: ["artwork/*"], matches: ["http://127.0.0.1/*"] }],
   }));
+  // Control the fixture through a stable extension page, not an ephemeral
+  // service-worker execution context that Playwright may lose on suspension.
+  const controlFile = "dashboard-startup-control.html";
+  fs.writeFileSync(path.join(extension, controlFile), "<!doctype html><title>Dashboard fixture controls</title>");
   fs.writeFileSync(path.join(extension, workerScript), `
-    const restartState = chrome.storage.local.get({ repositoriesReleasedOnRestart: false })
-      .then(({ repositoriesReleasedOnRestart }) => {
-        if (repositoriesReleasedOnRestart) globalThis.repositoriesReleased = true;
+    const pending = new Set();
+    let repositoriesReleased = false;
+    const releaseRepositories = () => {
+      repositoriesReleased = true;
+      for (const respond of pending) void respond();
+      pending.clear();
+    };
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes.fixtureRepositoriesReleased?.newValue === true) releaseRepositories();
+    });
+    const restartState = chrome.storage.local.get({ fixtureRepositoriesReleased: false })
+      .then(({ fixtureRepositoriesReleased }) => {
+        if (fixtureRepositoriesReleased) releaseRepositories();
       });
     chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (message.type === "load-repositories") {
@@ -55,33 +69,42 @@ test("cached dashboard controls and highlights mount before the host page finish
             repositories:ownerOrder.includes("external") ? [local,other] : [local],
             searchRepositories:fixtureMetadataUnavailable ? [local,other,second] : [local,external,other,second]});
         };
+        const respondSafely = () => respond().catch(error => reply({ok:false,error:String(error)}));
         void restartState.then(() => {
-          if (globalThis.repositoriesReleased) {
-            void respond();
-            return;
-          }
-          globalThis.releaseRepositories = () => {
-            globalThis.repositoriesReleased = true;
-            void respond();
-          };
+          if (repositoriesReleased) return respondSafely();
+          pending.add(respondSafely);
         }).catch(error => reply({ok:false,error:String(error)}));
         return true;
       }
       else {
-        if (message.type === "open-wooten-link") globalThis.wootenSearchUrl = message.url;
-        if (message.type === "open-chat-dispatcher") globalThis.openedDispatcher = message.sameTab === true;
+        const observed = message.type === "open-wooten-link" ? { fixtureWootenSearchUrl: message.url }
+          : message.type === "open-chat-dispatcher" ? { fixtureOpenedDispatcher: message.sameTab === true }
+          : null;
+        if (observed) {
+          chrome.storage.local.set(observed)
+            .then(() => reply({ok:true}), error => reply({ok:false,error:String(error)}));
+          return true;
+        }
         reply({ok:true});
       }
     });
   `);
   const stalledResponses = new Set();
   const markupTimers = new Set();
+  let holdHostLoad = true;
   const releaseStalledResponses = () => {
+    holdHostLoad = false;
     for (const response of stalledResponses) response.end();
     stalledResponses.clear();
   };
   const server = http.createServer((request, response) => {
     if (request.url === "/slow.png") {
+      // Only first-paint coverage requires an unfinished host load. A late
+      // image request or reload must not introduce another stalled connection.
+      if (!holdHostLoad) {
+        response.end();
+        return;
+      }
       stalledResponses.add(response);
       response.once("close", () => stalledResponses.delete(response));
       return;
@@ -140,15 +163,15 @@ test("cached dashboard controls and highlights mount before the host page finish
     };
     const worker = context.serviceWorkers().find(isDashboardWorker)
       || await context.waitForEvent("serviceworker", { predicate: isDashboardWorker, timeout: 10000 });
-    // A worker target can be reported before its extension API bindings are ready.
-    let storageReady = false;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      storageReady = await worker.evaluate(() => Boolean(globalThis.chrome?.storage?.local));
-      if (storageReady) break;
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    assert.ok(storageReady, `Dashboard fixture storage unavailable in ${worker.url()}`);
-    await worker.evaluate(() => chrome.storage.local.set({
+    const controlUrl = new URL(controlFile, worker.url()).href;
+    const openControlPage = async () => {
+      const control = await context.newPage();
+      await control.goto(controlUrl);
+      await control.waitForFunction(() => Boolean(globalThis.chrome?.storage?.local));
+      return control;
+    };
+    const control = await openControlPage();
+    await control.evaluate(() => chrome.storage.local.set({
       showWootenLinkSearch: true, compactNewChatHeader: true, show2048Launcher: true,
       highlightedPages: [{ id: "saved", url: "https://example.com/", title: "Saved highlight" }],
     }));
@@ -167,7 +190,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     await page.waitForFunction(() => startupFrames.some(frame => frame.top !== undefined));
     const waitingFrames = await page.evaluate(() => startupFrames);
     assert.ok(waitingFrames.every(frame => !frame.headerVisible && !frame.canvasVisible), JSON.stringify(waitingFrames));
-    await worker.evaluate(() => globalThis.releaseRepositories());
+    await control.evaluate(() => chrome.storage.local.set({ fixtureRepositoriesReleased: true }));
     await widget.locator(".ghrc-repository").waitFor({ state: "visible" });
     await page.waitForFunction(() => document.querySelector(".ghrc-youtube-search") && document.querySelector("#ghrc-highlighted-pages"), undefined, { timeout: 2000 });
     const state = await page.evaluate(() => ({
@@ -199,7 +222,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     const prompt = page.locator("#prompt-textarea");
     const originalInset = await prompt.evaluate(element => getComputedStyle(element).paddingInlineStart);
     await plus.waitFor({ state: "visible" });
-    await worker.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: true }));
+    await control.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: true }));
     await plus.waitFor({ state: "hidden" });
     assert.equal(await plus.count(), 1);
     assert.equal(await prompt.evaluate(element => getComputedStyle(element).paddingInlineStart), "8px");
@@ -213,7 +236,7 @@ test("cached dashboard controls and highlights mount before the host page finish
       button.replaceWith(replacement);
     });
     await plus.waitFor({ state: "hidden" });
-    await worker.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: false }));
+    await control.evaluate(() => chrome.storage.local.set({ hideAttachmentButton: false }));
     await plus.waitFor({ state: "visible" });
     assert.equal(await prompt.evaluate(element => getComputedStyle(element).paddingInlineStart), originalInset);
     await fixture.evaluate(element => element.remove());
@@ -257,15 +280,15 @@ test("cached dashboard controls and highlights mount before the host page finish
     // The click dispatches an asynchronous message to the extension worker.
     let openedDispatcher = false;
     for (let attempt = 0; attempt < 100; attempt++) {
-      openedDispatcher = await worker.evaluate(() => globalThis.openedDispatcher === true);
+      openedDispatcher = await control.evaluate(async () => (await chrome.storage.local.get("fixtureOpenedDispatcher")).fixtureOpenedDispatcher === true);
       if (openedDispatcher) break;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert.equal(openedDispatcher, true, "bulk merge requested the Chat Dispatcher in the current tab");
-    await worker.evaluate(() => chrome.storage.local.set({ showBulkMergeButton: false }));
+    await control.evaluate(() => chrome.storage.local.set({ showBulkMergeButton: false }));
     await bulkMerge.waitFor({ state: "detached" });
     assert.equal(await bulkMerge.count(), 0, "hiding the shortcut does not remove the dashboard");
-    await worker.evaluate(() => chrome.storage.local.set({ showBulkMergeButton: true }));
+    await control.evaluate(() => chrome.storage.local.set({ showBulkMergeButton: true }));
     await bulkMerge.waitFor({ state: "visible" });
     const markLink = page.getByRole("link", { name: "Open WootenLink homepage" });
     const wootenInput = page.locator(".ghrc-wooten-link-search input");
@@ -301,7 +324,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     await searchSubmit.click();
     let submittedUrl = null;
     for (let attempt = 0; attempt < 40; attempt++) {
-      submittedUrl = await worker.evaluate(() => globalThis.wootenSearchUrl || null);
+      submittedUrl = await control.evaluate(async () => (await chrome.storage.local.get("fixtureWootenSearchUrl")).fixtureWootenSearchUrl || null);
       if (submittedUrl) break;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
@@ -316,8 +339,10 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.equal(firstVisible.repositories, 1);
     assert.ok(frames.every(frame => !frame.welcomeVisible), JSON.stringify(frames));
     assert.ok(frames.filter(frame => frame.top !== undefined).every(frame => frame.top < 100), JSON.stringify(frames));
+    releaseStalledResponses();
+    await page.waitForLoadState("load");
     const linkTitles = ".ghrc-repository-name, .ghrc-owner-name-link h3, .ghrc-pinned-issue strong";
-    await worker.evaluate(() => chrome.storage.local.set({
+    await control.evaluate(() => chrome.storage.local.set({
       pinnedIssues: [{ url: "https://github.com/octo/example/issues/1" }],
     }));
     await page.locator(".ghrc-pinned-issue strong").waitFor();
@@ -326,7 +351,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     await page.evaluate(() => document.documentElement.classList.add("light"));
     const defaultColors = await linkColors();
     assert.equal(defaultColors.length, 3);
-    await worker.evaluate(() => chrome.storage.local.set({
+    await control.evaluate(() => chrome.storage.local.set({
       dashboardColors: { repositoryLight: "#2456ab", repositoryDark: "#ac65cf" },
     }));
     await page.waitForFunction(() =>
@@ -335,7 +360,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     await page.evaluate(() => document.documentElement.classList.replace("light", "dark"));
     assert.deepEqual(await linkColors(), Array(3).fill("rgb(172, 101, 207)"));
     await page.evaluate(() => document.documentElement.classList.replace("dark", "light"));
-    await worker.evaluate(() => chrome.storage.local.remove("dashboardColors"));
+    await control.evaluate(() => chrome.storage.local.remove("dashboardColors"));
     await page.waitForFunction(() =>
       !document.documentElement.style.getPropertyValue("--ghrc-dashboard-link-light"));
     assert.deepEqual(await linkColors(), defaultColors);
@@ -356,7 +381,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.equal(await widget.locator(".ghrc-owner-column").count(), 1);
     await repoSearch.press("Escape");
     await searchResults.waitFor({ state: "hidden" });
-    await worker.evaluate(async () => {
+    await control.evaluate(async () => {
       await chrome.storage.local.set({ ownerOrder: ["octo", "external"] });
     });
     const externalColumn = widget.locator('.ghrc-owner-column[aria-label="external repositories"]');
@@ -370,7 +395,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     // Removing a column returns its saved pins to empty search, including
     // when search is already focused and the dashboard is rebuilt.
     await repoSearch.click();
-    await worker.evaluate(() => chrome.storage.local.set({ ownerOrder: ["octo"] }));
+    await control.evaluate(() => chrome.storage.local.set({ ownerOrder: ["octo"] }));
     await externalColumn.waitFor({ state: "detached" });
     await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
     assert.equal(await repoSearch.inputValue(), "");
@@ -378,7 +403,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     await searchResults.waitFor({ state: "hidden" });
 
     // The configured shortcut has the same behavior as a mouse click.
-    await worker.evaluate(() => chrome.storage.local.set({
+    await control.evaluate(() => chrome.storage.local.set({
       repositorySearchShortcut: { key: "k", ctrl: true, shift: true },
     }));
     await widget.locator(".ghrc-search kbd").filter({ hasText: "Ctrl+Shift+K" }).waitFor();
@@ -405,7 +430,7 @@ test("cached dashboard controls and highlights mount before the host page finish
       const input = document.querySelector(".ghrc-search input");
       return input && document.activeElement === input;
     });
-    assert.deepEqual(await worker.evaluate(async () => (await chrome.storage.local.get("pinnedRepositories")).pinnedRepositories), []);
+    assert.deepEqual(await control.evaluate(async () => (await chrome.storage.local.get("pinnedRepositories")).pinnedRepositories), []);
     await repoSearch.fill("external/project");
     await externalPin.click();
     await searchResults.getByRole("button", { name: "Unpin external/project", exact: true }).waitFor();
@@ -413,7 +438,7 @@ test("cached dashboard controls and highlights mount before the host page finish
 
     // Pins from multiple owners are grouped in saved order; each owner keeps
     // its own pin order. Duplicate interaction/custom results are collapsed.
-    await worker.evaluate(() => chrome.storage.local.set({
+    await control.evaluate(() => chrome.storage.local.set({
       pinnedRepositories: ["another/second", "external/other", "external/project", "missing/gone"],
       enableCustomRepositorySearch: true,
       customRepositorySearchOverrides: [{
@@ -434,7 +459,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.deepEqual(await searchResults.locator(".ghrc-repository-name").allTextContents(), ["external/project"]);
     await repoSearch.press("Escape");
     // Simulate missing metadata after a refresh, without removing the saved pin.
-    await worker.evaluate(() => chrome.storage.local.set({
+    await control.evaluate(() => chrome.storage.local.set({
       fixtureMetadataUnavailable: true, enableCustomRepositorySearch: false,
     }));
     await widget.locator(".ghrc-search-override-toggle").waitFor({ state: "detached" });
@@ -454,7 +479,6 @@ test("cached dashboard controls and highlights mount before the host page finish
     await repoSearch.press("Escape");
     assert.deepEqual(errors, []);
 
-    await worker.evaluate(() => chrome.storage.local.set({ repositoriesReleasedOnRestart: true }));
     await page.route("https://wooten.link/", route => route.fulfill({ body: "WootenLink" }));
     await Promise.all([
       page.waitForURL("https://wooten.link/"),
@@ -471,10 +495,9 @@ test("cached dashboard controls and highlights mount before the host page finish
     });
     context.setDefaultTimeout(10000);
     context.setDefaultNavigationTimeout(10000);
-    // Keep the worker handle for the post-restart display-preference checks;
-    // the persisted fixture state releases its initial repository response.
-    const restartedWorker = context.serviceWorkers().find(isDashboardWorker)
-      || await context.waitForEvent("serviceworker", { predicate: isDashboardWorker, timeout: 10000 });
+    // The release flag is persisted with the pins. Reopen the control page
+    // at the same extension origin without evaluating the restarted worker.
+    const restartedControl = await openControlPage();
 
     const restartedPage = await context.newPage();
     await restartedPage.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "domcontentloaded" });
@@ -486,7 +509,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.deepEqual(await restartedResults.locator(".ghrc-repository-name").allTextContents(),
       ["another/second", "external/other", "external/project", "missing/gone"]);
 
-    await restartedWorker.evaluate(() => chrome.storage.local.set({ hideRepositoryDashboard: true, showRepositorySearch: true }));
+    await restartedControl.evaluate(() => chrome.storage.local.set({ hideRepositoryDashboard: true, showRepositorySearch: true }));
     await restartedWidget.locator(".ghrc-search input").waitFor();
     await restartedPage.waitForFunction(() => {
       const widget = document.querySelector("#github-repositories-for-chatgpt");
@@ -504,9 +527,9 @@ test("cached dashboard controls and highlights mount before the host page finish
     });
     await restartedWidget.locator(".ghrc-search input").fill("external/project");
     await restartedWidget.locator(".ghrc-search-results").getByText("external/project", { exact: true }).waitFor();
-    await restartedWorker.evaluate(() => chrome.storage.local.set({ showRepositorySearch: false }));
+    await restartedControl.evaluate(() => chrome.storage.local.set({ showRepositorySearch: false }));
     await restartedWidget.waitFor({ state: "detached" });
-    await restartedWorker.evaluate(() => chrome.storage.local.set({ hideRepositoryDashboard: false, showRepositorySearch: true }));
+    await restartedControl.evaluate(() => chrome.storage.local.set({ hideRepositoryDashboard: false, showRepositorySearch: true }));
     await restartedWidget.locator(".ghrc-columns .ghrc-repository").waitFor();
   } finally {
     releaseStalledResponses();
