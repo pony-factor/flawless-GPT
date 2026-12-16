@@ -73,20 +73,31 @@
     }
     if (!["http:", "https:"].includes(url.protocol)) return value;
 
-    const trackingParameters = [...url.searchParams.keys()]
-      .filter((name) => name.toLowerCase().startsWith("utm_"));
-    if (!trackingParameters.length) return value;
+    const parts = url.search.slice(1).split("&");
+    const clean = parts.filter((part) => {
+      const key = part.split("=", 1)[0];
+      let name = key;
+      try { name = decodeURIComponent(key); } catch { /* Keep the undecodable name. */ }
+      return !name.toLowerCase().startsWith("utm_");
+    });
+    if (clean.length === parts.length) return value;
 
-    trackingParameters.forEach((name) => url.searchParams.delete(name));
+    url.search = clean.join("&");
     const result = url.href;
     return htmlAmpersands ? result.replace(/&/g, "&amp;") : result;
   }
 
+  function stripUtmFromText(value) {
+    return typeof value === "string" ? value.replace(URL_PATTERN, stripTrackingFromUrlValue) : value;
+  }
+
   function stripTrackingFromText(value) {
     if (typeof value !== "string" || !value) return value;
-    return value
-      .replace(CONTENT_REFERENCE_PATTERN, "")
-      .replace(URL_PATTERN, stripTrackingFromUrlValue);
+    return stripUtmFromText(value.replace(CONTENT_REFERENCE_PATTERN, ""));
+  }
+
+  function isUrlClipboardFormat(format) {
+    return ["text/plain", "text/html", "text/uri-list", "text/x-moz-url"].includes(format);
   }
 
   function stripMarkdownBold(value) {
@@ -526,16 +537,15 @@
   if (typeof DataTransfer !== "undefined") {
     patchMethod(DataTransfer.prototype, "setData", (original) => function setData(type, value) {
       const copy = nativeCopies.get(this) || commandCopy;
+      const mime = String(type).toLowerCase();
+      const format = mime === "text" ? "text/plain" : mime === "url" ? "text/uri-list" : mime;
       if (copy) {
-        const format = type.toLowerCase();
         // Keep the native Markdown flavor when both formats are available.
         // Rich-text paste can split tables with block content in their cells.
         if (copy.user) {
           if (format === "text/plain") value = normalizeUserCopiedText(value);
           if (format === "text/html") value = normalizeUserCopiedHtml(value);
-          return original.call(this, type, value);
-        }
-        if (format === "text/plain") {
+        } else if (format === "text/plain") {
           value = sanitizeCopiedText(value, copyFormattingOptions(), copy.citations);
           if (!copy.writing && (copy.hasTable || /<table\b/i.test(this.getData("text/html")))) {
             this.clearData("text/html");
@@ -545,6 +555,7 @@
           value = sanitizeCopiedHtml(value, copyFormattingOptions(), copy.citations);
         }
       }
+      if (trackingRemovalEnabled() && isUrlClipboardFormat(format)) value = stripUtmFromText(String(value));
       return original.call(this, type, value);
     });
   }
@@ -609,32 +620,51 @@
     }
     const data = event.clipboardData;
     const copy = data && nativeCopies.get(data);
-    if (!copy || data.getData("text/plain")) return;
+    if (!data || data.getData("text/plain")) return;
+    // Native selection copy doesn't necessarily call setData. Only replace
+    // its default output when UTM removal changes a selected URL.
+    if (!copy && (!trackingRemovalEnabled() || event.defaultPrevented || data.types?.length)) return;
     const selection = window.getSelection();
     const field = document.activeElement;
-    const text = typeof field?.value === "string" && field.selectionStart != null
-      ? field.value.slice(field.selectionStart, field.selectionEnd) : selection?.toString();
+    const fromField = typeof field?.value === "string" && field.selectionStart != null;
+    const text = fromField ? field.value.slice(field.selectionStart, field.selectionEnd) : selection?.toString();
     if (!text) return;
     let html = data.getData("text/html");
-    if (!html && selection?.rangeCount) {
+    if (!html && !fromField && selection?.rangeCount) {
       const container = document.createElement("div");
       container.append(selection.getRangeAt(0).cloneContents());
       html = container.innerHTML;
     }
-    data.setData("text/plain", text);
-    if (html) data.setData("text/html", html);
+    const plain = copy ? text : stripUtmFromText(text);
+    const rich = copy ? html : stripUtmFromText(html);
+    if (!copy && plain === text && rich === html) return;
+    data.setData("text/plain", plain);
+    if (rich) data.setData("text/html", rich);
     event.preventDefault();
   });
   const clipboardPrototype = typeof Clipboard !== "undefined"
     ? Clipboard.prototype
     : (clipboard && Object.getPrototypeOf(clipboard));
 
+  function sanitizedBlob(raw, type, format, stripTracking) {
+    let value = raw;
+    try {
+      value = format(raw);
+    } catch {
+      // A formatting failure must not undo the independent tracking preference.
+    }
+    return new Blob([stripTracking ? stripUtmFromText(value) : value], { type });
+  }
+
   if (clipboardPrototype) {
     patchMethod(clipboardPrototype, "writeText", (original) => function writeText(text) {
       const copy = responseCopy;
       const citations = copy?.citations;
       responseCopy = null;
-      if (copy?.user) return original.call(this, normalizeUserCopiedText(String(text)));
+      if (copy?.user) {
+        const value = normalizeUserCopiedText(String(text));
+        return original.call(this, trackingRemovalEnabled() ? stripUtmFromText(value) : value);
+      }
       const writing = copyingWritingBlock;
       copyingWritingBlock = false;
       const value = sanitizeCopiedText(copiedWritingMarkdown ?? writingMarkdown(String(text), writing), copyFormattingOptions(), citations);
@@ -644,54 +674,65 @@
 
     if (typeof ClipboardItem !== "undefined" && typeof Blob !== "undefined") {
       patchMethod(clipboardPrototype, "write", (original) => function write(items) {
+        const options = copyFormattingOptions();
+        const copy = responseCopy;
+        const citations = copy?.citations;
+        responseCopy = null;
+        const writing = copyingWritingBlock;
+        copyingWritingBlock = false;
+        const markdown = copiedWritingMarkdown;
+        copiedWritingMarkdown = null;
+        let sanitizedItems;
         try {
-          const options = copyFormattingOptions();
-          const copy = responseCopy;
-          const citations = copy?.citations;
-          responseCopy = null;
-          const writing = copyingWritingBlock;
-          copyingWritingBlock = false;
-          const markdown = copiedWritingMarkdown;
-          copiedWritingMarkdown = null;
-          const sanitizedItems = Array.from(items, (item) => {
+          sanitizedItems = Array.from(items, (item) => {
+            if (!item.types.some(isUrlClipboardFormat)) return item;
             const data = {};
-            if (writing && (markdown !== null || item.types.includes("text/plain") || item.types.includes("text/html"))) {
-              // A rich HTML flavor makes paste targets prefer the rendered card,
-              // losing Markdown headings and task state. Writing Copy is Markdown.
+            const writingText = writing && (markdown !== null || item.types.includes("text/plain") || item.types.includes("text/html"));
+            if (writingText) {
+              // Prefer Markdown for writing blocks, but keep other MIME types.
+              const html = item.types.includes("text/html");
               const source = markdown !== null ? Promise.resolve(markdown)
-                : item.getType(item.types.includes("text/html") ? "text/html" : "text/plain")
-                  .then(async blob => writingMarkdown(await blob.text(), true, item.types.includes("text/html")));
-              return new ClipboardItem({ "text/plain": source.then(text => new Blob(
-                [sanitizeCopiedText(text, options, citations)], { type: "text/plain" })) });
+                : Promise.resolve(item.getType(html ? "text/html" : "text/plain"))
+                  .then(async blob => {
+                    const raw = await blob.text();
+                    try {
+                      return writingMarkdown(raw, true, html);
+                    } catch {
+                      return raw;
+                    }
+                  });
+              data["text/plain"] = source.then(raw => sanitizedBlob(raw, "text/plain",
+                text => sanitizeCopiedText(text, options, citations), options.stripTracking));
             }
-            const types = copy?.hasTable && item.types.includes("text/plain") ? ["text/plain"] : item.types;
-            for (const type of types) {
-              const blob = item.getType(type);
-              if (type === "text/plain") {
-                data[type] = blob.then(async (value) => new Blob(
-                  [copy?.user ? normalizeUserCopiedText(await value.text())
-                    : sanitizeCopiedText(writingMarkdown(await value.text(), writing), options, citations)],
-                  { type: value.type || type },
-                ));
-              } else if (type === "text/html") {
-                data[type] = blob.then(async (value) => new Blob(
-                  [copy?.user ? normalizeUserCopiedHtml(await value.text())
-                    : sanitizeCopiedHtml(await value.text(), options, citations)],
-                  { type: value.type || type },
-                ));
-              } else {
+            for (const type of item.types) {
+              if (writingText && (type === "text/plain" || type === "text/html")) continue;
+              if (type === "text/html" && copy?.hasTable && item.types.includes("text/plain")) continue;
+              const blob = Promise.resolve(item.getType(type));
+              if (!isUrlClipboardFormat(type)) {
                 data[type] = blob;
+                continue;
               }
+              data[type] = blob.then(async value => sanitizedBlob(await value.text(), value.type || type, raw => {
+                if (type === "text/plain") {
+                  return copy?.user ? normalizeUserCopiedText(raw) : sanitizeCopiedText(raw, options, citations);
+                }
+                if (type === "text/html") {
+                  return copy?.user ? normalizeUserCopiedHtml(raw) : sanitizeCopiedHtml(raw, options, citations);
+                }
+                return raw;
+              }, options.stripTracking));
             }
             const itemOptions = item.presentationStyle
               ? { presentationStyle: item.presentationStyle }
               : undefined;
             return new ClipboardItem(data, itemOptions);
           });
-          return original.call(this, sanitizedItems);
-        } catch {
-          return original.call(this, items);
+        } catch (error) {
+          // If a text flavor can't be wrapped, don't write the original with UTM.
+          if (options.stripTracking) return Promise.reject(error);
+          sanitizedItems = items;
         }
+        return original.call(this, sanitizedItems);
       });
     }
   }

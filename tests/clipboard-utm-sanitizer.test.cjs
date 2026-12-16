@@ -461,3 +461,104 @@ test('Copy message uses the own-message clipboard path for plain and rich copies
     dom.window.close();
   }
 });
+
+test('ordinary and user selections remove UTM without changing formatting or other formats', () => {
+  const { JSDOM } = require('jsdom');
+  const tracked = 'https://example.com/report?utm_source=chatgpt.com&q=a%20b#page=4';
+  const clean = 'https://example.com/report?q=a%20b#page=4';
+  const dom = new JSDOM(`<button aria-label="Copy message">Copy</button><p id="selection"><strong>Keep bold</strong> <a href="${tracked}">${tracked}</a></p>`);
+  const { document } = dom.window;
+  class DataTransfer {
+    constructor() { this.data = new Map(); }
+    get types() { return [...this.data.keys()]; }
+    getData(type) { return this.data.get(type) ?? ''; }
+    setData(type, value) { this.data.set(type, value); }
+  }
+  const fireCopy = () => {
+    const data = new DataTransfer();
+    const event = new dom.window.Event('copy', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: data });
+    document.querySelector('#selection').dispatchEvent(event);
+    return { data, event };
+  };
+  try {
+    vm.runInNewContext(source, { navigator: {}, window: dom.window, document, DataTransfer, URL, DOMParser: dom.window.DOMParser });
+    const text = new DataTransfer();
+    text.setData('text/plain', '**keep** ' + tracked);
+    text.setData('text/uri-list', tracked + '\r\n');
+    text.setData('application/x-example', tracked);
+    assert.equal(text.getData('text/plain'), '**keep** ' + clean);
+    assert.equal(text.getData('text/uri-list'), clean + '\r\n');
+    assert.equal(text.getData('application/x-example'), tracked);
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector('#selection'));
+    dom.window.getSelection().addRange(range);
+    let copy = fireCopy();
+    assert.equal(copy.event.defaultPrevented, true);
+    assert.equal(copy.data.getData('text/plain'), 'Keep bold ' + clean);
+    assert.match(copy.data.getData('text/html'), /<strong>Keep bold<\/strong>/);
+    assert.ok(!copy.data.getData('text/html').includes('utm_source'));
+    document.querySelector('button').click();
+    copy = fireCopy();
+    assert.equal(copy.data.getData('text/plain'), 'Keep bold ' + clean);
+    assert.ok(!copy.data.getData('text/html').includes('utm_source'));
+    document.documentElement.setAttribute('data-ghrc-strip-utm-tracking', 'false');
+    assert.equal(fireCopy().event.defaultPrevented, false);
+    text.setData('text/plain', tracked);
+    assert.equal(text.getData('text/plain'), tracked);
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('rich copy strips tracking through a formatting error and never retries with raw text', async () => {
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM('<button aria-label="Copy message">Copy</button>');
+  const tracked = 'https://example.com/?id=7&utm_source=chatgpt.com';
+  const clean = 'https://example.com/?id=7';
+  const writes = [];
+  let rejectItem = false;
+  class Clipboard {
+    write(items) { writes.push(items); return Promise.all(items.flatMap(item => Object.values(item.data))); }
+    writeText(text) { writes.push(text); return Promise.resolve(); }
+  }
+  class ClipboardItem {
+    constructor(data) {
+      if (rejectItem) throw new TypeError('Cannot wrap clipboard item');
+      this.data = data;
+      this.types = Object.keys(data);
+    }
+    getType(type) { return Promise.resolve(this.data[type]); }
+  }
+  const clipboard = new Clipboard();
+  const image = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });
+  const input = new ClipboardItem({
+    'text/plain': new Blob(['**keep** ' + tracked], { type: 'text/plain' }),
+    'text/html': new Blob([`<b>Keep</b> <a href="${tracked}">Link</a>`], { type: 'text/html' }),
+    'image/png': image,
+  });
+  const { document } = dom.window;
+  try {
+    vm.runInNewContext(source, {
+      navigator: { clipboard }, Clipboard, ClipboardItem, Blob, document, window: dom.window, URL,
+      DOMParser: class { constructor() { throw new Error('Formatting unavailable'); } },
+    });
+    document.querySelector('button').click();
+    await clipboard.writeText('**keep** ' + tracked);
+    assert.equal(writes[0], '**keep** ' + clean);
+    document.querySelector('button').click();
+    await clipboard.write([input]);
+    const output = writes[1][0];
+    assert.equal(await (await output.getType('text/plain')).text(), '**keep** ' + clean);
+    assert.equal(await (await output.getType('text/html')).text(), `<b>Keep</b> <a href="${clean}">Link</a>`);
+    assert.equal(await output.getType('image/png'), image);
+    rejectItem = true;
+    await assert.rejects(clipboard.write([input]), /Cannot wrap clipboard item/);
+    assert.equal(writes.length, 2, 'a synchronous wrapper failure must not call native write with tracked text');
+    document.documentElement.setAttribute('data-ghrc-strip-utm-tracking', 'false');
+    await clipboard.write([input]);
+    assert.equal(writes[2][0], input);
+  } finally {
+    dom.window.close();
+  }
+});

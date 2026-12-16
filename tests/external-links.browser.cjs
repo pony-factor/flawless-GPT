@@ -1212,6 +1212,70 @@ test('batched mutation handling still sanitizes newly added links', async () => 
   await page.close();
 });
 
+test('ordinary selection copies clean plain text and rich HTML in Chromium', async () => {
+  const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+  const tracked = 'https://example.org/report?utm_source=chatgpt.com&keep=a%20b#part';
+  const clean = 'https://example.org/report?keep=a%20b#part';
+  try {
+    await context.route('https://chatgpt.com/**', route => route.fulfill({
+      contentType: 'text/html',
+      body: `<main><strong>Keep bold</strong> <a href="${tracked}">${tracked}</a></main>`,
+    }));
+    const page = await context.newPage();
+    await page.goto('https://chatgpt.com/selection-copy-fixture');
+    await page.addScriptTag({ content: read('js/links/clipboard-utm-sanitizer.js') });
+    await page.evaluate(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector('main'));
+      window.getSelection().addRange(range);
+    });
+    await page.keyboard.press('ControlOrMeta+c');
+    const actual = await page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      return {
+        text: await (await item.getType('text/plain')).text(),
+        html: await (await item.getType('text/html')).text(),
+      };
+    });
+    assert.equal(actual.text, 'Keep bold ' + clean);
+    assert.match(actual.html, /<strong>Keep bold<\/strong>/);
+    assert.ok(!actual.html.includes('utm_source'));
+  } finally {
+    await context.close();
+  }
+});
+
+test('native copy-link sees clean hrefs before a frame and honors toggling', async () => {
+  const page = await fixture();
+  try {
+    const result = await page.evaluate(async () => {
+      const link = document.createElement('a');
+      const tracked = 'https://example.org/updated?keep=a%20b&UTM_Source=chatgpt#part';
+      link.href = 'https://example.org/initial?utm_source=chatgpt';
+      document.querySelector('main').append(link);
+      await Promise.resolve(); // MutationObserver runs before deferred decoration.
+      const inserted = link.href;
+      link.href = tracked;
+      link.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2 }));
+      const nativeMenuHref = link.href;
+      settingsListeners.forEach(listener => listener({ stripUtmTracking: { newValue: false } }, 'local'));
+      const disabledHref = link.href;
+      link.href = 'https://example.org/off?utm_source=chatgpt';
+      link.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2 }));
+      return { inserted, nativeMenuHref, disabledHref, disabledMenuHref: link.href };
+    });
+    assert.deepEqual(result, {
+      inserted: 'https://example.org/initial',
+      nativeMenuHref: 'https://example.org/updated?keep=a%20b#part',
+      disabledHref: 'https://example.org/updated?keep=a%20b&UTM_Source=chatgpt#part',
+      disabledMenuHref: 'https://example.org/off?utm_source=chatgpt',
+    });
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 for (const side of ['right', 'left']) {
   test(`dragging the ${side} preview divider reflows the conversation and composer`, async () => {
     const page = await fixture({ openExternalLinksInSplitView: true, openExternalLinksInSplitViewOnLeft: side === 'left' });

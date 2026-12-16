@@ -27,6 +27,7 @@
   const previewHostURL = chrome.runtime.getURL("link-preview.html");
   let previewWidthPx = null;
   let githubPreviewGeneration = 0;
+  const cleanedLinkHrefs = new WeakMap();
   const linkActions = new WeakMap();
   const actionSources = new WeakMap();
   const linkPunctuation = new WeakMap();
@@ -113,10 +114,24 @@
   function stripTrackingFromUrl(url) {
     if (!stripUtmTrackingEnabled || !["http:", "https:"].includes(url.protocol)) return url;
 
-    for (const name of [...url.searchParams.keys()]) {
-      if (name.toLowerCase().startsWith("utm_")) url.searchParams.delete(name);
-    }
+    const parts = url.search.slice(1).split("&");
+    const clean = parts.filter((part) => {
+      const key = part.split("=", 1)[0];
+      let name = key;
+      try { name = decodeURIComponent(key); } catch { /* Keep the undecodable name. */ }
+      return !name.toLowerCase().startsWith("utm_");
+    });
+    if (clean.length !== parts.length) url.search = clean.join("&");
     return url;
+  }
+
+  function copyDestination(href) {
+    if (!stripUtmTrackingEnabled) return href;
+    try {
+      return stripTrackingFromUrl(new URL(href)).href;
+    } catch {
+      return href;
+    }
   }
 
   function stripTrackingFromLink(link) {
@@ -129,7 +144,10 @@
       return;
     }
     const cleanHref = stripTrackingFromUrl(url).href;
-    if (cleanHref !== link.href) link.href = cleanHref;
+    if (cleanHref !== link.href) {
+      cleanedLinkHrefs.set(link, { original: link.getAttribute("href"), clean: cleanHref });
+      link.href = cleanHref;
+    }
   }
 
   function stripTrackingFromLinks(node) {
@@ -435,7 +453,7 @@
     copy.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></svg>';
     copy.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(currentPreviewHref);
+        await navigator.clipboard.writeText(copyDestination(currentPreviewHref));
       } catch {
         // Leave the preview open if clipboard access is unavailable.
       }
@@ -1066,7 +1084,6 @@
     const containingLink = node.closest('a[href]');
     if (containingLink) ensureLinkActions(containingLink);
     inspectDialogs(node);
-    stripTrackingFromLinks(node);
     decorateExternalLinks(node);
   }
 
@@ -1109,6 +1126,7 @@
           continue;
         }
         if (mutation.type === "attributes") {
+          if (mutation.attributeName === "href") stripTrackingFromLink(mutation.target);
           queueMutationNode(mutation.target);
           continue;
         }
@@ -1132,7 +1150,10 @@
             const previous = node.previousElementSibling;
             if (previous?.matches('a[href], .ghrc-link-with-actions')
                 || previous?.querySelector('a[href]')) queueMutationNode(previous);
-          } else queueMutationNode(node);
+          } else {
+            stripTrackingFromLinks(node);
+            queueMutationNode(node);
+          }
         }
       }
     }).observe(document.documentElement, {
@@ -1206,12 +1227,24 @@
     }
     if (changes[STRIP_UTM_TRACKING_SETTING_KEY]) {
       stripUtmTrackingEnabled = Boolean(changes[STRIP_UTM_TRACKING_SETTING_KEY].newValue);
-      if (stripUtmTrackingEnabled && document.documentElement) {
+      if (stripUtmTrackingEnabled) {
         stripTrackingFromLinks(document.documentElement);
+      } else {
+        for (const link of document.querySelectorAll("a[href]")) {
+          const saved = cleanedLinkHrefs.get(link);
+          if (!saved) continue;
+          cleanedLinkHrefs.delete(link);
+          if (link.getAttribute("href") === saved.clean) link.setAttribute("href", saved.original);
+        }
       }
       refreshLinkActions();
     }
   });
+
+  document.addEventListener("contextmenu", (event) => {
+    // The browser reads href directly for its native Copy link address action.
+    stripTrackingFromLink(event.target.closest?.("a[href]"));
+  }, true);
 
   document.addEventListener("click", (event) => {
     const copy = event.target.closest?.(".ghrc-link-copy-button");
@@ -1222,7 +1255,7 @@
       event.stopImmediatePropagation();
       const href = copy.dataset.href;
       if (href && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(href).catch(() => {});
+        void navigator.clipboard.writeText(copyDestination(href)).catch(() => {});
       }
       return;
     }
