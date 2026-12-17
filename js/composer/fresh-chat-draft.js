@@ -14,8 +14,6 @@
   ].join(', ');
   const SPELLCHECK_MENTION = '[app-mention-path="app://plugin_43d792ea86848191ab2ffc62c8fcd3c7"]';
   const SPELLCHECK_HEADING = /^\s*(Spellcheck Only\s*)?Spellcheck this GitHub issue or pull request (?:draft|comment)\./i;
-  const RESTORE_SETTING = "restoreSpellcheckDrafts";
-  const storage = globalThis.chrome?.storage?.local;
   const BOOT_ATTR = 'data-ghrc-homepage-booting';
   const EDIT_EVENTS = ['beforeinput', 'input', 'paste', 'drop', 'compositionstart'];
   const WATCH_MS = 15000;
@@ -23,7 +21,6 @@
   let route = routeKey();
   let watching = false;
   let initialHome = false;
-  let restoreSpellcheck = storage ? undefined : false;
   let clearing = false;
   let lastAttempt;
   let previousDraft;
@@ -112,7 +109,7 @@
     const staleSpellcheck = restoredSpellcheck(input);
     // A browser tab opened directly at the homepage has no authoritative
     // New Chat action. Do not clear an ordinary or unattributable draft there.
-    if (initialHome && (restoreSpellcheck !== false || !staleSpellcheck)) return;
+    if (initialHome && !staleSpellcheck) return;
     const itsChip = node => staleSpellcheck?.some(chip =>
       node === chip || chip.contains(node) || (input.contains(node) && node.contains(chip))
     );
@@ -247,13 +244,5 @@
     window.removeEventListener('popstate', onRouteChange, true);
   });
   if (!['reload', 'back_forward'].includes(performance.getEntriesByType('navigation')[0]?.type)) arm(undefined, true);
-  // Wait for the stored value before deleting startup text. If reading
-  // preferences fails, preserve the draft rather than guessing.
-  if (initialHome && storage) {
-    void storage.get({ [RESTORE_SETTING]: false }).then(settings => {
-      restoreSpellcheck = settings[RESTORE_SETTING] === true;
-      check();
-    }).catch(() => {});
-  }
   check();
 })();
