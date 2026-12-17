@@ -104,7 +104,7 @@ In Full settings, Personalization contains **Web commit guidance**, which synchr
 - **File drop:** dropping files on the supported chat interface passes them to ChatGPT's own upload input. Check that attachment chips appear before sending; Flawless reports an unconfirmed attachment instead of assuming upload succeeded.
 - **Queue:** queue text during an active response; edit, reorder, or remove pending messages and set the maximum queue height. Queue entries persist per conversation. The visibility setting for the queue button is separate from the queue's lifecycle. A queued send waits for stable completion rather than merely detecting a quiet page.
 - **Temporary Chat:** the inline toolbar button invokes ChatGPT's own mode on the new-chat page; it does not convert an existing conversation or change ChatGPT's retention rules.
-- **Reasoning controls:** the high-thinking policy and one-shot Extra High send use the native model and effort controls where supported. The policy recognizes available GPT versions rather than relying on a fixed model name. The extension cannot grant access to a model or reasoning level not offered by ChatGPT.
+- **Reasoning controls:** the configurable Standard or High reasoning policy and one-shot Extra High send use the native model and effort controls where supported. The policy recognizes available GPT versions rather than relying on a fixed model name. The extension cannot grant access to a model or reasoning level not offered by ChatGPT.
 
 ### Display and interaction preferences
 

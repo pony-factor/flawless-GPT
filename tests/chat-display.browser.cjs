@@ -419,3 +419,26 @@ for (const width of [390, 1280]) {
     await p.close();
   });
 }
+
+test('settings slider changes ordinary reasoning and Extra High restores the chosen level', async () => {
+  const p = await fixture({ maximize: true, slider: true, stored: { forceHighThinking: true, showExtraHighSendButton: true } });
+  await p.waitForFunction(() => selectedLevel === 'High' && !window.__ghrcReasoningPolicy.isSelecting());
+  await p.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<fieldset id="chatgpt-interaction-settings"></fieldset>'));
+  await p.addScriptTag({ content: read('js/settings/autofocus-options.js') });
+  const preference = p.getByRole('slider', { name: 'Preferred thinking level' });
+  await p.waitForFunction(() => document.querySelector('#force-high-thinking').checked);
+  assert.equal(await preference.getAttribute('aria-valuetext'), 'High');
+  await preference.press('ArrowLeft');
+  assert.equal(await preference.getAttribute('aria-valuetext'), 'Standard');
+  await p.waitForFunction(() => selectedLevel === 'Standard'
+    && document.getElementById('ghrc-extra-high-send-button')?.disabled === false);
+  await p.locator('#ghrc-extra-high-send-button').click();
+  await p.waitForFunction(() => sends.length === 1 && selectedLevel === 'Standard'
+    && !window.__ghrcReasoningPolicy.isSelecting());
+  await p.locator('#prompt-textarea').fill('Normal message');
+  await p.locator('#send').click();
+  await p.waitForFunction(() => sends.length === 2);
+  assert.deepEqual(await p.evaluate(() => sends), [['6.10', 'Extra High'], ['6.10', 'Standard']]);
+  assert.deepEqual(p.errors, []);
+  await p.close();
+});
