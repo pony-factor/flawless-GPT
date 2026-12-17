@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
-test('a new window clears the restored draft with the attachment button and an empty attachment area', async () => {
+test('a normal new window preserves an unattributed draft with an empty attachment area', async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE });
   try {
     const context = await browser.newContext();
@@ -24,7 +24,7 @@ test('a new window clears the restored draft with the attachment button and an e
       window.__ghrcExtensionContext = { active: () => true, onStop() {} };
     });
     await fresh.addScriptTag({ path: path.join(__dirname, '../js/composer/fresh-chat-draft.js') });
-    await fresh.waitForFunction(() => document.querySelector('#prompt-textarea')?.textContent === '', null, { timeout: 2500 });
+    assert.equal(await fresh.locator('#prompt-textarea').textContent(), 'Restored draft');
     assert.equal(await source.locator('#prompt-textarea').textContent(), 'Restored draft');
     assert.equal(await fresh.getByRole('button', { name: 'Add files and more' }).isVisible(), true);
   } finally {
@@ -50,7 +50,7 @@ test('native Chromium deletion, focus preservation, and repeat New Chat', async 
     await page.addScriptTag({ path: path.join(__dirname, '../js/composer/fresh-chat-draft.js') });
     const input = page.locator('#prompt-textarea');
     await input.evaluate(node => {
-      node.innerHTML = '<p><span class="ProseMirror-widget" contenteditable="false"><span contenteditable="false"></span></span>Restored draft</p>';
+      node.innerHTML = '<p><span class="ProseMirror-widget" contenteditable="false"><span contenteditable="false"></span></span>Spellcheck Only</p><p>Spellcheck this GitHub issue or pull request draft.</p><p>Input JSON: {"title":"Fixture"}</p>';
     });
     await page.waitForFunction(() => !document.querySelector('#prompt-textarea').textContent);
     assert.equal(await page.evaluate(() => document.activeElement.id), 'search');
@@ -102,4 +102,38 @@ test('a separate root tab clears a generated restored Spellcheck draft without m
   } finally {
     await browser.close();
   }
+});
+
+test('late plaintext hydration clears only the generated restore and never user typing', async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE });
+  try {
+    const context = await browser.newContext();
+    const body = '<form><div id="prompt-textarea" contenteditable="true" style="min-height:30px"></div></form>';
+    await context.route('https://chatgpt.com/**', route => route.fulfill({ contentType: 'text/html', body }));
+    const page = await context.newPage();
+    await page.goto('https://chatgpt.com/');
+    const draft = 'Spellcheck Only\nSpellcheck this GitHub issue or pull request draft.\nInput JSON: {"title":"Fixture","body":"Example"}';
+    await page.evaluate(value => {
+      localStorage.setItem('synthetic-previous-draft', value);
+      window.__ghrcExtensionContext = { active: () => true, onStop() {} };
+    }, draft);
+    await page.addScriptTag({ path: path.join(__dirname, '../js/composer/fresh-chat-draft.js') });
+    const input = page.locator('#prompt-textarea');
+    await input.evaluate(node => {
+      node.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      setTimeout(() => {
+        node.textContent = localStorage.getItem('synthetic-previous-draft');
+        node.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      }, 60);
+    });
+    await page.waitForFunction(() => !document.querySelector('#prompt-textarea').textContent);
+    await page.waitForTimeout(150);
+    assert.equal(await input.textContent(), '');
+    assert.equal(await page.evaluate(() => localStorage.getItem('synthetic-previous-draft')), draft);
+    await input.click();
+    await page.keyboard.type('Keep my new draft');
+    await input.evaluate(node => node.dispatchEvent(new InputEvent('input', { bubbles: true })));
+    await page.waitForTimeout(150);
+    assert.equal(await input.textContent(), 'Keep my new draft');
+  } finally { await browser.close(); }
 });

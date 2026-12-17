@@ -57,12 +57,17 @@
     return input?.value ?? input?.textContent ?? '';
   }
 
-  function restoredSpellcheckMention(input) {
-    if (!initialHome || location.pathname !== '/' || location.search || location.hash
-      || !input || !/^\s*(?:Spellcheck Only\s*)?Spellcheck this GitHub issue or pull request draft\./i.test(read(input))
-      || !/Input JSON:\s*\{/.test(read(input))) return null;
-    const mentions = input.querySelectorAll(SPELLCHECK_MENTION);
-    return mentions.length === 1 ? mentions[0] : null;
+  function restoredSpellcheck(input) {
+    if (!initialHome || location.pathname !== '/' || location.search || location.hash || !input) return null;
+    const text = read(input);
+    if (!/^\s*(?:Spellcheck Only\s*)?Spellcheck this GitHub issue or pull request draft\./i.test(text)
+      || !/Input JSON:\s*\{/.test(text)) return null;
+    const mentions = [...input.querySelectorAll(SPELLCHECK_MENTION)];
+    // Some composer versions restore the generated launch as plain text instead
+    // of an inline app chip. Require its visible heading in that form.
+    if (!mentions.length && !/^\s*Spellcheck Only\s*Spellcheck this GitHub issue or pull request draft\./i.test(text))
+      return null;
+    return mentions;
   }
 
   function disarm() {
@@ -101,10 +106,12 @@
     // Do not discard arbitrary rich drafts. A cold, unqualified home tab can
     // inherit a Fractured-generated Spellcheck job from another tab. Only
     // exempt that single recognized inline chip, never other embedded content.
-    const staleSpellcheck = restoredSpellcheckMention(input);
-    const itsChip = node => staleSpellcheck && (
-      node === staleSpellcheck || staleSpellcheck.contains(node)
-      || (input.contains(node) && node.contains(staleSpellcheck))
+    const staleSpellcheck = restoredSpellcheck(input);
+    // A browser tab opened directly at the homepage has no authoritative
+    // New Chat action. Do not clear an ordinary or unattributable draft there.
+    if (initialHome && !staleSpellcheck) return;
+    const itsChip = node => staleSpellcheck?.some(chip =>
+      node === chip || chip.contains(node) || (input.contains(node) && node.contains(chip))
     );
     if ([...input.querySelectorAll('[app-mention-path], [data-prompt-link-href], img')]
         .some(node => !itsChip(node))
@@ -183,12 +190,11 @@
     const input = event.target.closest?.(EDITOR);
     if (!input) return;
     if (watching) {
-      // Only a generic, untrusted input notification matching a known
-      // previous-route draft can be classified as a restoration. Never
-      // override typing, composition, paste, or a dispatcher insert.
+      // During cold startup generic hydration notifications may precede the
+      // full restored text. The actual deletion still requires attribution.
+      // Never override typing, composition, paste, or a dispatcher insert.
       if (event.type === 'input' && !event.isTrusted && !event.inputType
-        && event.data == null && ((knownRestore && read(input) === knownRestore)
-          || restoredSpellcheckMention(input))) {
+        && event.data == null && (initialHome || (knownRestore && read(input) === knownRestore))) {
         queueMicrotask(check);
         return;
       }
