@@ -23,7 +23,7 @@
 
     const play = document.createElementNS("http://www.w3.org/2000/svg", "path");
     play.setAttribute("d", "M11 5.5 19 10l-8 4.5Z");
-    play.setAttribute("fill", "var(--ghrc-canvas)");
+    play.setAttribute("fill", "#fff");
 
     svg.append(background, play);
     return svg;

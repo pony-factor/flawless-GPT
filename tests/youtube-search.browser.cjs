@@ -104,14 +104,20 @@ test('YouTube logo follows the theme and opens the homepage in the same tab', as
   const page = await fixture();
   const homepage = page.getByRole('link', { name: 'Open YouTube homepage' });
   const logoFill = () => homepage.locator('svg rect').evaluate(rect => getComputedStyle(rect).fill);
+  const playFill = () => homepage.locator('svg path').evaluate(play => getComputedStyle(play).fill);
+  const white = 'rgb(255, 255, 255)';
   await page.emulateMedia({ colorScheme: 'light' });
   assert.equal(await logoFill(), 'rgb(26, 127, 55)');
+  assert.equal(await playFill(), white);
   await page.emulateMedia({ colorScheme: 'dark' });
   assert.equal(await logoFill(), 'rgb(63, 185, 80)');
+  assert.equal(await playFill(), white);
   await page.evaluate(() => {
     document.documentElement.style.setProperty('--ghrc-dashboard-accent-dark', '#49a164');
+    document.documentElement.style.setProperty('--ghrc-canvas', '#312158');
   });
   assert.equal(await logoFill(), 'rgb(73, 161, 100)');
+  assert.equal(await playFill(), white);
 
   await page.locator('.ghrc-youtube-search input').fill('Sweetie Bot');
   await page.route('https://www.youtube.com/', route => route.fulfill({ body: 'YouTube' }));
