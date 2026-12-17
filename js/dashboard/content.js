@@ -31,6 +31,7 @@
   let dashboardPreferenceRevision = 0;
   let repositoryRequest = null;
   let repositorySearchQuery = "";
+  let repositoryOverrideDraft = null;
   let restoreRepositorySearchFocus = false;
   let wootenLinkEntriesRequest = null;
   let layoutObserver = null;
@@ -643,8 +644,7 @@
       const overrideButton = document.createElement("button");
       overrideButton.type = "button";
       overrideButton.className = "ghrc-search-override-toggle";
-      overrideButton.textContent = "+ Custom repo";
-      overrideButton.setAttribute("aria-expanded", "false");
+      overrideButton.textContent = "+";
       overrideButton.setAttribute("aria-label", "Add or remove a custom GitHub repository search override");
 
       const controls = document.createElement("div");
@@ -654,7 +654,12 @@
 
       const form = document.createElement("form");
       form.className = "ghrc-search-override-form";
-      form.hidden = true;
+      form.id = "ghrc-search-override-form";
+      form.setAttribute("aria-label", "Custom repository overrides");
+      overrideButton.setAttribute("aria-controls", form.id);
+      if (!enableCustomRepositorySearch) repositoryOverrideDraft = null;
+      form.hidden = repositoryOverrideDraft === null;
+      overrideButton.setAttribute("aria-expanded", String(!form.hidden));
       const input = document.createElement("input");
       input.type = "text";
       input.placeholder = "owner/repository";
@@ -663,16 +668,15 @@
       input.required = true;
       input.maxLength = 140;
       input.setAttribute("aria-label", "GitHub repository owner and name");
+      input.value = repositoryOverrideDraft ?? "";
+      input.addEventListener("input", () => { repositoryOverrideDraft = input.value; });
       const add = document.createElement("button");
       add.type = "submit";
       add.textContent = "Add repository";
       const cancel = document.createElement("button");
       cancel.type = "button";
       cancel.textContent = "Cancel";
-      cancel.addEventListener("click", () => {
-        form.hidden = true;
-        overrideButton.setAttribute("aria-expanded", "false");
-      });
+      cancel.addEventListener("click", closeOverride);
       const status = document.createElement("p");
       status.className = "ghrc-search-override-status";
       status.setAttribute("role", "status");
@@ -705,14 +709,30 @@
         list.append(item);
       }
       form.append(input, add, cancel, status, list);
+      function closeOverride() {
+        repositoryOverrideDraft = null;
+        form.hidden = true;
+        overrideButton.setAttribute("aria-expanded", "false");
+        search.focus({ preventScroll: true });
+      }
       overrideButton.addEventListener("click", () => {
-        form.hidden = !form.hidden;
-        overrideButton.setAttribute("aria-expanded", String(!form.hidden));
         if (!form.hidden) {
-          input.value = /^[a-z0-9-]+\/[a-z0-9._-]+$/i.test(search.value.trim())
-            ? search.value.trim() : "";
-          input.focus();
+          closeOverride();
+          return;
         }
+        results.hidden = true;
+        form.hidden = false;
+        overrideButton.setAttribute("aria-expanded", "true");
+        input.value = /^[a-z0-9-]+\/[a-z0-9._-]+$/i.test(search.value.trim())
+          ? search.value.trim() : "";
+        repositoryOverrideDraft = input.value;
+        input.focus({ preventScroll: true });
+      });
+      form.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeOverride();
       });
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -733,7 +753,6 @@
             entry.fullName.toLowerCase() !== response.repository.fullName.toLowerCase()
           ));
           additions.push(response.repository);
-          repositorySearchQuery = response.repository.fullName;
           await chrome.storage.local.set({ [CUSTOM_REPOSITORIES_KEY]: additions.slice(-50) });
           status.textContent = "Repository added to search overrides.";
         } catch (error) {
@@ -747,6 +766,7 @@
       results.className = "ghrc-search-results";
       results.hidden = true;
       const render = (focused = searchArea.contains(document.activeElement)) => {
+        if (!form.hidden) return;
         renderSearchResults(results, searchRepositories, search.value, pinnedRepositories, externalPins, focused);
       };
       search.addEventListener("focus", () => {
@@ -783,7 +803,7 @@
       search.value = repositorySearchQuery;
       render(false);
       widget.append(searchArea);
-      if (restoreRepositorySearchFocus) search.focus();
+      if (restoreRepositorySearchFocus) (form.hidden ? search : input).focus({ preventScroll: true });
       restoreRepositorySearchFocus = false;
     }
   }

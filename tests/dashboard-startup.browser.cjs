@@ -153,6 +153,12 @@ test("cached dashboard controls and highlights mount before the host page finish
       executablePath: process.env.BROWSER_EXECUTABLE || "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       headless: true, args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
     });
+    await context.route("**/*", route => {
+      const url = new URL(route.request().url());
+      return url.protocol === "chrome-extension:" ||
+        (url.hostname === "127.0.0.1" && url.port === String(server.address().port))
+        ? route.continue() : route.abort();
+    });
     context.setDefaultTimeout(10000);
     context.setDefaultNavigationTimeout(10000);
     // Chromium can expose unrelated service workers in a persistent context.
@@ -457,6 +463,73 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.equal(await searchResults.locator('a.ghrc-repository-link[href="https://github.com/missing/gone"]').count(), 1);
     await repoSearch.fill("external/project");
     assert.deepEqual(await searchResults.locator(".ghrc-repository-name").allTextContents(), ["external/project"]);
+    await repoSearch.press("Escape");
+    const customToggle = widget.getByRole("button", {
+      name: "Add or remove a custom GitHub repository search override",
+    });
+    const overrideForm = widget.locator(".ghrc-search-override-form");
+    const overrideInput = overrideForm.getByRole("textbox");
+    const viewport = page.viewportSize();
+    for (const width of [1280, 900, 600, 390, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      await repoSearch.fill("external/project");
+      await searchResults.getByText("external/project", { exact: true }).waitFor();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const [field, resultsBox, dashboard, plus] = await widget.evaluate(root =>
+        [".ghrc-search input", ".ghrc-search-results", null, ".ghrc-search-override-toggle"].map(selector =>
+          (selector ? root.querySelector(selector) : root).getBoundingClientRect().toJSON()));
+      assert.ok(Math.abs(field.x - resultsBox.x) < 0.5, `results left at ${width}px`);
+      assert.ok(Math.abs(field.width - resultsBox.width) < 0.5, `results width at ${width}px`);
+      assert.ok(Math.abs(field.x + field.width / 2 - dashboard.x - dashboard.width / 2) < 0.5,
+        `input center at ${width}px`);
+      assert.ok(plus.x >= field.x + field.width && plus.x + plus.width <= width && plus.width >= 24, JSON.stringify({width, field, plus}));
+      assert.equal(await customToggle.textContent(), "+");
+      assert.equal(await customToggle.evaluate(button => getComputedStyle(button).borderTopWidth), "0px");
+      assert.equal(await customToggle.evaluate(button => getComputedStyle(button).outlineStyle), "none");
+      await repoSearch.press("Tab");
+      assert.equal(await customToggle.evaluate(button => button === document.activeElement), true);
+      assert.equal(await customToggle.evaluate(button => getComputedStyle(button).outlineWidth), "2px");
+      await customToggle.press("Enter");
+      await overrideForm.waitFor();
+      await searchResults.waitFor({ state: "hidden" });
+      assert.equal(await customToggle.getAttribute("aria-expanded"), "true");
+      assert.equal(await overrideInput.inputValue(), "external/project");
+      assert.equal(await overrideInput.evaluate(input => input === document.activeElement), true);
+      const [panel, openField] = await widget.evaluate(root =>
+        [".ghrc-search-override-form", ".ghrc-search input"].map(selector =>
+          root.querySelector(selector).getBoundingClientRect().toJSON()));
+      assert.ok(Math.abs(panel.x - openField.x) < 0.5 && Math.abs(panel.width - openField.width) < 0.5, JSON.stringify({width, panel, field, openField}));
+      assert.match(await overrideForm.evaluate(panel => getComputedStyle(panel).backgroundColor), /^rgb\(/);
+      await page.evaluate(() => document.documentElement.classList.add("dark"));
+      assert.equal(await overrideForm.evaluate(panel => getComputedStyle(panel).backgroundColor), "rgb(13, 17, 23)");
+      await page.evaluate(() => document.documentElement.classList.remove("dark"));
+      await overrideInput.fill("different/repository");
+      await overrideInput.press("Escape");
+      await overrideForm.waitFor({ state: "hidden" });
+      await searchResults.getByText("external/project", { exact: true }).waitFor();
+      assert.equal(await repoSearch.inputValue(), "external/project");
+      assert.equal(await repoSearch.evaluate(input => input === document.activeElement), true);
+    }
+    await page.setViewportSize(viewport || { width: 1280, height: 720 });
+    await customToggle.click();
+    await overrideInput.fill("local/unfinished");
+    // An async refresh may rebuild the search shell, but cannot expose results
+    // below a still-open form or overwrite the intentionally typed query.
+    await control.evaluate(() => chrome.storage.local.set({
+      customRepositorySearchOverrides: [{
+        name: "project", fullName: "external/project", url: "https://github.com/external/project",
+        owner: { login: "external", type: "Organization" },
+      }, {
+        name: "sample", fullName: "local/sample", url: "https://github.com/local/sample",
+        owner: { login: "local", type: "User" },
+      }],
+    }));
+    await overrideForm.getByText("local/sample", { exact: true }).waitFor();
+    assert.equal(await overrideInput.inputValue(), "local/unfinished");
+    assert.equal(await searchResults.isVisible(), false);
+    await overrideForm.getByRole("button", { name: "Cancel" }).click();
+    await searchResults.getByText("external/project", { exact: true }).waitFor();
+    assert.equal(await repoSearch.inputValue(), "external/project");
     await repoSearch.press("Escape");
     // Simulate missing metadata after a refresh, without removing the saved pin.
     await control.evaluate(() => chrome.storage.local.set({
