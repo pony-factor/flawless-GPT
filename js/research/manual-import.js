@@ -7,6 +7,31 @@
   let enabled = false;
   let checking = false;
   let retryAt = 0;
+  let armedAt = 0;
+  let armStorageAvailable = true;
+
+  // Browser privacy settings can deny sessionStorage itself or individual
+  // operations. Keep the marker in this document only when storage is blocked.
+  function withArmStorage(operation) {
+    if (!armStorageAvailable) return;
+    try { return operation(window.sessionStorage); }
+    catch (error) {
+      if (!['SecurityError', 'NotAllowedError', 'QuotaExceededError', 'InvalidStateError'].includes(error?.name)) throw error;
+      armStorageAvailable = false;
+    }
+  }
+  function setArmedAt(value) {
+    armedAt = value;
+    withArmStorage(storage => {
+      if (value) storage.setItem(ARM_KEY, String(value));
+      else storage.removeItem(ARM_KEY);
+    });
+  }
+  function readArmedAt() {
+    const value = withArmStorage(storage => storage.getItem(ARM_KEY));
+    if (value !== undefined) armedAt = Number(value);
+    return armedAt;
+  }
   const composer = () => document.querySelector('[data-composer-markdown][contenteditable="true"], #prompt-textarea');
   const turns = () => {
     const explicit = document.querySelectorAll('[data-message-author-role="user"]');
@@ -20,14 +45,14 @@
   function armFirstTurn() {
     if (location.pathname !== '/' || turns().length) return;
     const input = composer();
-    if (input?.querySelector(MENTION)) sessionStorage.setItem(ARM_KEY, String(Date.now()));
-    else if (draftText(input).trim()) sessionStorage.removeItem(ARM_KEY);
+    if (input?.querySelector(MENTION)) setArmedAt(Date.now());
+    else if (draftText(input).trim()) setArmedAt(0);
   }
   function firstResearchMessage() {
     const first = turns();
-    const armedAt = Number(sessionStorage.getItem(ARM_KEY));
-    if (first.length !== 1 || !armedAt || Date.now() - armedAt > 3 * 60_000
-      || !(/^\/c\//.test(location.pathname) || location.pathname === '/')) return null;
+    if (first.length !== 1 || !(/^\/c\//.test(location.pathname) || location.pathname === '/')) return null;
+    const marker = readArmedAt();
+    if (!marker || Date.now() - marker > 3 * 60_000) return null;
     return first[0].textContent.trim().slice(0, 500) || 'Deep Research';
   }
   function status(job) {
@@ -103,20 +128,23 @@
   async function poll() {
     if (checking || !context.active() || !document.body) return;
     checking = true;
+    let first = null;
+    let checkingJob = false;
     try {
       armFirstTurn();
       if (!enabled) {
         document.getElementById(BAR_ID)?.remove();
         return;
       }
-      const first = firstResearchMessage();
+      first = firstResearchMessage();
       const bar = document.getElementById(BAR_ID);
       if (!first && !bar && turns().length !== 1) return;
+      checkingJob = true;
       let { job } = await request({ type: 'research-launch-job' });
       if (!job && first && Date.now() >= retryAt) {
         try {
           ({ job } = await request({ type: 'start-manual-research', title: first }));
-          sessionStorage.removeItem(ARM_KEY);
+          setArmedAt(0);
           retryAt = 0;
         } catch (error) {
           retryAt = Date.now() + 10_000;
@@ -124,12 +152,13 @@
         }
       }
       if (job?.manual) {
-        sessionStorage.removeItem(ARM_KEY);
+        setArmedAt(0);
         render(job);
       } else if (!first) document.getElementById(BAR_ID)?.remove();
     } catch (error) {
-      if (document.getElementById(BAR_ID) || firstResearchMessage())
+      if (document.getElementById(BAR_ID) || first)
         render({ error: error.message });
+      else if (!checkingJob) throw error;
     } finally { checking = false; }
   }
   chrome.storage.local.get({ researchPublisherEnabled: false }).then(settings => {
@@ -142,7 +171,11 @@
       void context.run(poll);
     }
   });
-  const observer = new MutationObserver(() => { if (context.active()) armFirstTurn(); });
+  const observer = new MutationObserver(() => {
+    if (!context.active()) return;
+    try { armFirstTurn(); }
+    catch (error) { context.handleError(error, 'armFirstTurn'); }
+  });
   observer.observe(document, { childList: true, subtree: true });
   const timer = setInterval(() => { void context.run(poll); }, 1500);
   context.onStop(() => { observer.disconnect(); clearInterval(timer); });
