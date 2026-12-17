@@ -71,3 +71,35 @@ test('native Chromium deletion, focus preservation, and repeat New Chat', async 
     await browser.close();
   }
 });
+
+test('a separate root tab clears a generated restored Spellcheck draft without modifying the source', async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE });
+  try {
+    const context = await browser.newContext();
+    const draft = '<p><span contenteditable="false" app-mention-path="app://plugin_43d792ea86848191ab2ffc62c8fcd3c7">Spellcheck Only</span></p>'
+      + '<p>Spellcheck this GitHub issue or pull request draft.</p><p>Input JSON: {"title":"Example","body":"Example"}</p>';
+    const body = '<form><div id="prompt-textarea" contenteditable="true" style="min-height:30px"></div></form>';
+    await context.route('https://chatgpt.com/**', route => route.fulfill({ contentType: 'text/html', body }));
+    const source = await context.newPage();
+    await source.goto('https://chatgpt.com/c/original');
+    const original = source.locator('#prompt-textarea');
+    await original.evaluate((input, value) => { input.innerHTML = value; }, draft);
+
+    const fresh = await context.newPage();
+    const errors = [];
+    fresh.on('pageerror', error => errors.push(error.message));
+    await fresh.goto('https://chatgpt.com/');
+    await fresh.evaluate(() => { window.__ghrcExtensionContext = { active: () => true, onStop() {} }; });
+    await fresh.addScriptTag({ path: path.join(__dirname, '../js/composer/fresh-chat-draft.js') });
+    const restored = fresh.locator('#prompt-textarea');
+    await restored.evaluate((input, value) => {
+      input.innerHTML = value;
+      input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    }, draft);
+    await fresh.waitForFunction(() => !document.querySelector('#prompt-textarea')?.textContent);
+    assert.match(await original.textContent(), /Input JSON/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

@@ -10,12 +10,13 @@ function fixture(t, { url = 'https://chatgpt.com/', navigation = 'navigate', mar
   const dom = new JSDOM(markup || '<form><div id="prompt-textarea" contenteditable="true"></div></form>', {
     url, runScripts: 'outside-only', pretendToBeVisual: true,
   });
-  t.after(() => dom.window.close());
+  let stop;
+  t.after(() => { stop?.(); dom.window.close(); });
   const { window } = dom;
   const { document } = window;
   window.performance.getEntriesByType = () => [{ type: navigation }];
   window.HTMLElement.prototype.getClientRects = () => [{ width: 100, height: 30 }];
-  window.__ghrcExtensionContext = { active: () => true, onStop() {} };
+  window.__ghrcExtensionContext = { active: () => true, onStop(callback) { stop = callback; } };
   const input = document.querySelector('#prompt-textarea');
   let deletes = 0;
   document.execCommand = command => {
@@ -150,4 +151,33 @@ test('multiple visible editors are never cleared', async t => {
   await Promise.resolve();
   assert.equal(input.textContent, 'Keep ambiguous draft');
   assert.equal(deletes(), 0);
+});
+
+const copiedSpellcheckDraft = '<p><span contenteditable="false" app-mention-path="app://plugin_43d792ea86848191ab2ffc62c8fcd3c7">Spellcheck Only</span></p>'
+  + '<p>Spellcheck this GitHub issue or pull request draft.</p><p>Input JSON: {"title":"Example","body":"Example"}</p>';
+
+test('a new browser tab clears a silently restored generated Spellcheck draft', async t => {
+  const { input, deletes } = fixture(t);
+  input.innerHTML = copiedSpellcheckDraft;
+  await Promise.resolve();
+  assert.equal(input.textContent, '');
+  assert.equal(deletes(), 1);
+});
+
+test('an approved Spellcheck launch or intentional edit keeps its draft', async t => {
+  const cases = [
+    fixture(t, { url: 'https://chatgpt.com/?fractured-spellcheck=job' }),
+    fixture(t, { navigation: 'reload' }),
+    fixture(t),
+  ];
+  const { input: edited, window: editedWindow } = cases.at(-1);
+  edited.dispatchEvent(new editedWindow.InputEvent('beforeinput', {
+    bubbles: true, inputType: 'insertText', data: 'Intentional',
+  }));
+  for (const { input, deletes } of cases) {
+    input.innerHTML = copiedSpellcheckDraft;
+    await Promise.resolve();
+    assert.match(input.textContent, /Input JSON/);
+    assert.equal(deletes(), 0);
+  }
 });

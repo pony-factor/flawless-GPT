@@ -12,12 +12,14 @@
     '[data-filename]',
     '[data-file-name]',
   ].join(', ');
+  const SPELLCHECK_MENTION = '[app-mention-path="app://plugin_43d792ea86848191ab2ffc62c8fcd3c7"]';
   const BOOT_ATTR = 'data-ghrc-homepage-booting';
   const EDIT_EVENTS = ['beforeinput', 'input', 'paste', 'drop', 'compositionstart'];
   const WATCH_MS = 15000;
   const POLL_MS = 100;
   let route = routeKey();
   let watching = false;
+  let initialHome = false;
   let clearing = false;
   let lastAttempt;
   let previousDraft;
@@ -33,7 +35,7 @@
     if (location.pathname !== '/' && !/^\/g\/g-[^/]+\/?$/.test(location.pathname)
       && !/^\/g\/g-p-[^/]+\/project\/?$/.test(location.pathname)) return false;
     const query = new URLSearchParams(location.search);
-    return !query.has('q') && !query.has('prompt');
+    return !query.has('q') && !query.has('prompt') && !query.has('fractured-spellcheck');
   }
 
   function editor() {
@@ -55,18 +57,28 @@
     return input?.value ?? input?.textContent ?? '';
   }
 
+  function restoredSpellcheckMention(input) {
+    if (!initialHome || location.pathname !== '/' || location.search || location.hash
+      || !input || !/^\s*(?:Spellcheck Only\s*)?Spellcheck this GitHub issue or pull request draft\./i.test(read(input))
+      || !/Input JSON:\s*\{/.test(read(input))) return null;
+    const mentions = input.querySelectorAll(SPELLCHECK_MENTION);
+    return mentions.length === 1 ? mentions[0] : null;
+  }
+
   function disarm() {
     watching = false;
+    initialHome = false;
     knownRestore = undefined;
     lastAttempt = undefined;
     if (timer !== undefined) clearInterval(timer);
     timer = undefined;
   }
 
-  function arm(stale) {
+  function arm(stale, fromDocumentStart = false) {
     disarm();
     if (!freshRoute()) return;
     watching = true;
+    initialHome = fromDocumentStart;
     knownRestore = stale?.trim() ? stale : undefined;
     deadline = performance.now() + WATCH_MS;
     // Textarea value setters need not mutate the DOM. Poll only during a
@@ -86,12 +98,21 @@
     if (lastAttempt?.input === input && lastAttempt.text === text) return;
     const form = input.closest('form, [data-type="unified-composer"]');
     if (!form) return;
-    // ProseMirror also marks cursor and placeholder decorations non-editable.
-    // Only actual embedded content should keep a restored draft protected.
-    if (input.querySelector('[app-mention-path], [data-prompt-link-href], img')
-      || [...input.querySelectorAll('[contenteditable="false"]')].some(node => !node.closest('.ProseMirror-widget'))
+    // Do not discard arbitrary rich drafts. A cold, unqualified home tab can
+    // inherit a Fractured-generated Spellcheck job from another tab. Only
+    // exempt that single recognized inline chip, never other embedded content.
+    const staleSpellcheck = restoredSpellcheckMention(input);
+    const itsChip = node => staleSpellcheck && (
+      node === staleSpellcheck || staleSpellcheck.contains(node)
+      || (input.contains(node) && node.contains(staleSpellcheck))
+    );
+    if ([...input.querySelectorAll('[app-mention-path], [data-prompt-link-href], img')]
+        .some(node => !itsChip(node))
+      || [...input.querySelectorAll('[contenteditable="false"]')].some(node =>
+        !node.closest('.ProseMirror-widget') && !itsChip(node))
       || form.querySelector(ATTACHMENTS)
-      || form.querySelector('[app-mention-path], blockquote')
+      || [...form.querySelectorAll('[app-mention-path]')].some(node => !itsChip(node))
+      || form.querySelector('blockquote')
       || [...form.querySelectorAll('input[type="file"]')].some(field => field.files?.length)) {
       disarm();
       return;
@@ -166,7 +187,8 @@
       // previous-route draft can be classified as a restoration. Never
       // override typing, composition, paste, or a dispatcher insert.
       if (event.type === 'input' && !event.isTrusted && !event.inputType
-        && event.data == null && knownRestore && read(input) === knownRestore) {
+        && event.data == null && ((knownRestore && read(input) === knownRestore)
+          || restoredSpellcheckMention(input))) {
         queueMicrotask(check);
         return;
       }
@@ -215,6 +237,6 @@
     window.removeEventListener('ghrc:route-change', onRouteChange);
     window.removeEventListener('popstate', onRouteChange, true);
   });
-  if (!['reload', 'back_forward'].includes(performance.getEntriesByType('navigation')[0]?.type)) arm();
+  if (!['reload', 'back_forward'].includes(performance.getEntriesByType('navigation')[0]?.type)) arm(undefined, true);
   check();
 })();
