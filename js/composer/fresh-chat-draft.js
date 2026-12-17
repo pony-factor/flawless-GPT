@@ -13,6 +13,9 @@
     '[data-file-name]',
   ].join(', ');
   const SPELLCHECK_MENTION = '[app-mention-path="app://plugin_43d792ea86848191ab2ffc62c8fcd3c7"]';
+  const SPELLCHECK_HEADING = /^\s*(Spellcheck Only\s*)?Spellcheck this GitHub issue or pull request (?:draft|comment)\./i;
+  const RESTORE_SETTING = "restoreSpellcheckDrafts";
+  const storage = globalThis.chrome?.storage?.local;
   const BOOT_ATTR = 'data-ghrc-homepage-booting';
   const EDIT_EVENTS = ['beforeinput', 'input', 'paste', 'drop', 'compositionstart'];
   const WATCH_MS = 15000;
@@ -20,6 +23,7 @@
   let route = routeKey();
   let watching = false;
   let initialHome = false;
+  let restoreSpellcheck = storage ? undefined : false;
   let clearing = false;
   let lastAttempt;
   let previousDraft;
@@ -57,12 +61,16 @@
     return input?.value ?? input?.textContent ?? '';
   }
 
-  function restoredSpellcheckMention(input) {
-    if (!initialHome || location.pathname !== '/' || location.search || location.hash
-      || !input || !/^\s*(?:Spellcheck Only\s*)?Spellcheck this GitHub issue or pull request draft\./i.test(read(input))
-      || !/Input JSON:\s*\{/.test(read(input))) return null;
-    const mentions = input.querySelectorAll(SPELLCHECK_MENTION);
-    return mentions.length === 1 ? mentions[0] : null;
+  function restoredSpellcheck(input) {
+    if (!initialHome || location.pathname !== '/' || location.search || location.hash || !input) return null;
+    const text = read(input);
+    const heading = SPELLCHECK_HEADING.exec(text);
+    if (!heading || !/Input JSON:\s*\{/.test(text)) return null;
+    const mentions = [...input.querySelectorAll(SPELLCHECK_MENTION)];
+    // Some composer versions restore the generated launch as plain text instead
+    // of an inline app chip. Require its visible heading in that form.
+    if (!mentions.length && !heading[1]) return null;
+    return mentions;
   }
 
   function disarm() {
@@ -101,10 +109,12 @@
     // Do not discard arbitrary rich drafts. A cold, unqualified home tab can
     // inherit a Fractured-generated Spellcheck job from another tab. Only
     // exempt that single recognized inline chip, never other embedded content.
-    const staleSpellcheck = restoredSpellcheckMention(input);
-    const itsChip = node => staleSpellcheck && (
-      node === staleSpellcheck || staleSpellcheck.contains(node)
-      || (input.contains(node) && node.contains(staleSpellcheck))
+    const staleSpellcheck = restoredSpellcheck(input);
+    // A browser tab opened directly at the homepage has no authoritative
+    // New Chat action. Do not clear an ordinary or unattributable draft there.
+    if (initialHome && (restoreSpellcheck !== false || !staleSpellcheck)) return;
+    const itsChip = node => staleSpellcheck?.some(chip =>
+      node === chip || chip.contains(node) || (input.contains(node) && node.contains(chip))
     );
     if ([...input.querySelectorAll('[app-mention-path], [data-prompt-link-href], img')]
         .some(node => !itsChip(node))
@@ -183,12 +193,11 @@
     const input = event.target.closest?.(EDITOR);
     if (!input) return;
     if (watching) {
-      // Only a generic, untrusted input notification matching a known
-      // previous-route draft can be classified as a restoration. Never
-      // override typing, composition, paste, or a dispatcher insert.
+      // During cold startup generic hydration notifications may precede the
+      // full restored text. The actual deletion still requires attribution.
+      // Never override typing, composition, paste, or a dispatcher insert.
       if (event.type === 'input' && !event.isTrusted && !event.inputType
-        && event.data == null && ((knownRestore && read(input) === knownRestore)
-          || restoredSpellcheckMention(input))) {
+        && event.data == null && (initialHome || (knownRestore && read(input) === knownRestore))) {
         queueMicrotask(check);
         return;
       }
@@ -238,5 +247,13 @@
     window.removeEventListener('popstate', onRouteChange, true);
   });
   if (!['reload', 'back_forward'].includes(performance.getEntriesByType('navigation')[0]?.type)) arm(undefined, true);
+  // Wait for the stored value before deleting startup text. If reading
+  // preferences fails, preserve the draft rather than guessing.
+  if (initialHome && storage) {
+    void storage.get({ [RESTORE_SETTING]: false }).then(settings => {
+      restoreSpellcheck = settings[RESTORE_SETTING] === true;
+      check();
+    }).catch(() => {});
+  }
   check();
 })();

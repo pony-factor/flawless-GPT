@@ -6,7 +6,7 @@ const { JSDOM } = require('jsdom');
 
 const script = readFileSync(path.join(__dirname, '../js/composer/fresh-chat-draft.js'), 'utf8');
 
-function fixture(t, { url = 'https://chatgpt.com/', navigation = 'navigate', markup } = {}) {
+function fixture(t, { url = 'https://chatgpt.com/', navigation = 'navigate', markup, storage } = {}) {
   const dom = new JSDOM(markup || '<form><div id="prompt-textarea" contenteditable="true"></div></form>', {
     url, runScripts: 'outside-only', pretendToBeVisual: true,
   });
@@ -28,24 +28,29 @@ function fixture(t, { url = 'https://chatgpt.com/', navigation = 'navigate', mar
     deletes++;
     return true;
   };
+  if (storage) window.chrome = { storage: { local: storage } };
   window.eval(script);
   return { window, document, input, deletes: () => deletes };
 }
 
-test('a fresh chat clears a late restore without editing its source conversation', async t => {
+test('ordinary drafts survive a cold tab without editing the source conversation', async t => {
   const source = fixture(t, { url: 'https://chatgpt.com/c/original' });
   source.input.textContent = 'Input from the other conversation';
   const fresh = fixture(t);
   fresh.input.textContent = source.input.textContent;
   await Promise.resolve();
-  assert.equal(fresh.input.textContent, '');
-  assert.equal(fresh.deletes(), 1);
+  assert.equal(fresh.input.textContent, source.input.textContent);
+  assert.equal(fresh.deletes(), 0);
   assert.equal(source.input.textContent, 'Input from the other conversation');
   assert.equal(source.deletes(), 0);
 });
 
 test('a restored draft with ProseMirror decorations clears after homepage startup', async t => {
-  const { document, input, deletes } = fixture(t);
+  const { document, input, deletes } = fixture(t, { url: 'https://chatgpt.com/c/source' });
+  input.textContent = 'Restored draft';
+  await Promise.resolve();
+  document.defaultView.history.pushState(null, '', '/');
+  document.defaultView.dispatchEvent(new document.defaultView.Event('ghrc:route-change'));
   document.documentElement.setAttribute('data-ghrc-homepage-booting', '');
   input.innerHTML = '<p><span class="ProseMirror-widget" contenteditable="false"><span contenteditable="false"></span></span>Restored draft</p>';
   await Promise.resolve();
@@ -118,9 +123,9 @@ test('known stale synthetic input is cleared, but an intentional identical inser
   }
 });
 
-test('project landing clears a draft but project conversation and prompt links do not', async t => {
+test('cold project landings, conversations and prompt links preserve drafts', async t => {
   for (const [url, clear] of [
-    ['https://chatgpt.com/g/g-p-test/project', true],
+    ['https://chatgpt.com/g/g-p-test/project', false],
     ['https://chatgpt.com/g/g-p-test/c/existing', false],
     ['https://chatgpt.com/g/g-p-test/project?prompt=Keep', false],
   ]) {
@@ -134,7 +139,7 @@ test('project landing clears a draft but project conversation and prompt links d
 
 test('textarea restores without DOM mutations are detected by the startup poll', async t => {
   const { input, window } = fixture(t, { markup: '<form><textarea id="prompt-textarea"></textarea></form>' });
-  input.value = 'Silently restored';
+  input.value = 'Spellcheck Only\nSpellcheck this GitHub issue or pull request draft.\nInput JSON: {"title":"Example","body":"Fixture"}';
   await new Promise(resolve => window.setTimeout(resolve, 250));
   assert.equal(input.value, '');
   input.value = 'Intentional';
@@ -179,5 +184,65 @@ test('an approved Spellcheck launch or intentional edit keeps its draft', async 
     await Promise.resolve();
     assert.match(input.textContent, /Input JSON/);
     assert.equal(deletes(), 0);
+  }
+});
+
+test('early hydration notifications do not suppress a later marked plaintext restore', async t => {
+  const { window, input, deletes } = fixture(t);
+  const draft = 'Spellcheck Only\nSpellcheck this GitHub issue or pull request draft.\nInput JSON: {"title":"Fixture","body":"Fixture"}';
+  input.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+  input.textContent = 'Spellcheck Only';
+  input.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+  await Promise.resolve();
+  assert.equal(deletes(), 0);
+  input.textContent = draft;
+  input.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+  await Promise.resolve();
+  assert.equal(input.textContent, '');
+  assert.equal(deletes(), 1);
+});
+
+test('generated comment variants clear twice-restored cold text but not ordinary or intentionally edited input', async t => {
+  const marked = 'Spellcheck Only\nSpellcheck this GitHub issue or pull request comment.\nInput JSON: {"body":"Fixture"}';
+  const unmarked = marked.replace('Spellcheck Only\n', '');
+  const { window, input, deletes } = fixture(t);
+  for (const ordinary of [unmarked, marked.replace('Input JSON:', 'Example:')]) {
+    input.textContent = ordinary;
+    input.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+    await Promise.resolve();
+    assert.equal(input.textContent, ordinary);
+    assert.equal(deletes(), 0);
+  }
+  input.textContent = marked + '\n\n' + marked;
+  input.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+  await Promise.resolve();
+  assert.equal(input.textContent, '');
+  assert.equal(deletes(), 1);
+  input.dispatchEvent(new window.InputEvent('beforeinput', { bubbles: true, inputType: 'insertText', data: 'S' }));
+  input.textContent = marked;
+  input.dispatchEvent(new window.InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'S' }));
+  await Promise.resolve();
+  assert.equal(input.textContent, marked);
+  assert.equal(deletes(), 1);
+});
+
+test('cold-start restore waits for settings; enabled preserves and disabled clears only marked text', async t => {
+  const marked = 'Spellcheck Only\nSpellcheck this GitHub issue or pull request comment.\nInput JSON: {"body":"Fixture"}';
+  for (const setting of [true, false, 'unavailable']) {
+    let finish, fail;
+    const settings = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+    const { window, input, deletes } = fixture(t, { storage: { get(defaults) {
+      assert.equal(defaults.restoreSpellcheckDrafts, false);
+      return settings;
+    } } });
+    input.textContent = marked;
+    input.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+    await Promise.resolve();
+    assert.equal(deletes(), 0);
+    if (setting === 'unavailable') fail(Error('fixture read failed'));
+    else finish({ restoreSpellcheckDrafts: setting });
+    await Promise.resolve();
+    assert.equal(deletes(), setting === false ? 1 : 0);
+    assert.equal(input.textContent, setting === false ? '' : marked);
   }
 });

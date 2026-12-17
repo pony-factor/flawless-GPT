@@ -82,3 +82,12 @@ test("ChatGPT display settings expose the optional sidebar hover preference", ()
   assert.match(source, /<strong>Reveal sidebar on hover<\/strong>/);
   assert.match(source, /bindCheckbox\(sidebarHoverInput, HOVER_REVEAL_SIDEBAR_SETTING_KEY, false\)/);
 });
+
+test("ChatGPT options expose an unchecked Spellcheck draft restore preference", () => {
+  const html = fs.readFileSync(path.join(root, "options.html"), "utf8");
+  const source = fs.readFileSync(path.join(root, "js/settings/autofocus-options.js"), "utf8");
+  const panel = html.match(/<section id="settings-panel-chatgpt"[^>]*>([\s\S]*?)<\/section>/)[1];
+  assert.match(panel, /<input id="restore-spellcheck-drafts" type="checkbox" \/>/);
+  assert.match(panel, /Restore Spellcheck drafts in new tabs/);
+  assert.match(source, /bindCheckbox\(document\.getElementById\("restore-spellcheck-drafts"\), "restoreSpellcheckDrafts", false\)/);
+});
