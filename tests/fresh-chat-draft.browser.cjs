@@ -104,7 +104,7 @@ test('a separate root tab clears a generated restored Spellcheck draft without m
   }
 });
 
-test('late plaintext hydration clears only the generated restore and never user typing', async () => {
+test('late duplicate plaintext comment restores clear without touching user typing', async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE });
   try {
     const context = await browser.newContext();
@@ -112,7 +112,8 @@ test('late plaintext hydration clears only the generated restore and never user 
     await context.route('https://chatgpt.com/**', route => route.fulfill({ contentType: 'text/html', body }));
     const page = await context.newPage();
     await page.goto('https://chatgpt.com/');
-    const draft = 'Spellcheck Only\nSpellcheck this GitHub issue or pull request draft.\nInput JSON: {"title":"Fixture","body":"Example"}';
+    const comment = 'Spellcheck Only\nSpellcheck this GitHub issue or pull request comment.\nInput JSON: {"body":"Example"}';
+    const draft = comment + "\n\n" + comment;
     await page.evaluate(value => {
       localStorage.setItem('synthetic-previous-draft', value);
       window.__ghrcExtensionContext = { active: () => true, onStop() {} };

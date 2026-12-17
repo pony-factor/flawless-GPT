@@ -6,7 +6,7 @@ const { JSDOM } = require('jsdom');
 
 const script = readFileSync(path.join(__dirname, '../js/composer/fresh-chat-draft.js'), 'utf8');
 
-function fixture(t, { url = 'https://chatgpt.com/', navigation = 'navigate', markup } = {}) {
+function fixture(t, { url = 'https://chatgpt.com/', navigation = 'navigate', markup, storage } = {}) {
   const dom = new JSDOM(markup || '<form><div id="prompt-textarea" contenteditable="true"></div></form>', {
     url, runScripts: 'outside-only', pretendToBeVisual: true,
   });
@@ -28,6 +28,7 @@ function fixture(t, { url = 'https://chatgpt.com/', navigation = 'navigate', mar
     deletes++;
     return true;
   };
+  if (storage) window.chrome = { storage: { local: storage } };
   window.eval(script);
   return { window, document, input, deletes: () => deletes };
 }
@@ -199,4 +200,49 @@ test('early hydration notifications do not suppress a later marked plaintext res
   await Promise.resolve();
   assert.equal(input.textContent, '');
   assert.equal(deletes(), 1);
+});
+
+test('generated comment variants clear twice-restored cold text but not ordinary or intentionally edited input', async t => {
+  const marked = 'Spellcheck Only\nSpellcheck this GitHub issue or pull request comment.\nInput JSON: {"body":"Fixture"}';
+  const unmarked = marked.replace('Spellcheck Only\n', '');
+  const { window, input, deletes } = fixture(t);
+  for (const ordinary of [unmarked, marked.replace('Input JSON:', 'Example:')]) {
+    input.textContent = ordinary;
+    input.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+    await Promise.resolve();
+    assert.equal(input.textContent, ordinary);
+    assert.equal(deletes(), 0);
+  }
+  input.textContent = marked + '\n\n' + marked;
+  input.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+  await Promise.resolve();
+  assert.equal(input.textContent, '');
+  assert.equal(deletes(), 1);
+  input.dispatchEvent(new window.InputEvent('beforeinput', { bubbles: true, inputType: 'insertText', data: 'S' }));
+  input.textContent = marked;
+  input.dispatchEvent(new window.InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'S' }));
+  await Promise.resolve();
+  assert.equal(input.textContent, marked);
+  assert.equal(deletes(), 1);
+});
+
+test('cold-start restore waits for settings; enabled preserves and disabled clears only marked text', async t => {
+  const marked = 'Spellcheck Only\nSpellcheck this GitHub issue or pull request comment.\nInput JSON: {"body":"Fixture"}';
+  for (const setting of [true, false, 'unavailable']) {
+    let finish, fail;
+    const settings = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+    const { window, input, deletes } = fixture(t, { storage: { get(defaults) {
+      assert.equal(defaults.restoreSpellcheckDrafts, false);
+      return settings;
+    } } });
+    input.textContent = marked;
+    input.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+    await Promise.resolve();
+    assert.equal(deletes(), 0);
+    if (setting === 'unavailable') fail(Error('fixture read failed'));
+    else finish({ restoreSpellcheckDrafts: setting });
+    await Promise.resolve();
+    assert.equal(deletes(), setting === false ? 1 : 0);
+    assert.equal(input.textContent, setting === false ? '' : marked);
+  }
 });
