@@ -44,6 +44,7 @@
   const pendingEnterTexts = new Set();
   let nativeSubmission = null;
   let nativeDraft = null;
+  let enterDraft = null;
   const capturedFiles = new Map();
   const pastedImageFiles = new WeakMap();
   let pendingImagePaste = null;
@@ -2098,6 +2099,7 @@
 
   function evaluatePump() {
     if (!context.active()) return;
+    reconcileEnterDraft();
     if (!stateLoaded || !queue.length || sendingItemId || queuePaused || routeSyncRunning || enqueueRunning || enterPending || interruptRunning
       || globalThis.__ghrcReasoningPolicy?.isSelecting()) {
       completionCandidateSince = null;
@@ -2217,7 +2219,47 @@
     if (!event.isTrusted) window.dispatchEvent(new Event("ghrc:composer-submission"));
   }
 
+  function reconcileEnterDraft() {
+    if (!enterDraft) return;
+    const { composer, text, key, pathname, turns, until } = enterDraft;
+    const currentKey = conversationKey();
+    const firstConversation = pathname === "/" && !turns.length
+      && currentKey.startsWith("conversation:");
+    if (Date.now() >= until || composer !== findComposerInput()
+      || !textMatchesComposer(composer, text) || hasComposerContext(composer)
+      || composerMentions(composer).length
+      || (currentKey !== key && !firstConversation)
+      || (currentKey === key && location.pathname !== pathname)) {
+      enterDraft = null;
+      return;
+    }
+
+    // Require a new, exact user turn. A Stop button, an old identical prompt,
+    // or an editor that the host never acknowledged is not proof of delivery.
+    const after = roleTurns("user");
+    if (after.length <= turns.length) return;
+    if (after.length !== turns.length + 1 || turns.some((turn, index) => after[index] !== turn)) {
+      enterDraft = null;
+      return;
+    }
+    const latest = after.at(-1);
+    const selector = '[data-message-author-role="user"]';
+    const body = latest.matches(selector) ? latest : latest.querySelector(selector);
+    if (normalizedText(body?.innerText).trim() !== text.trim()) return;
+    if (!composer.contains(document.activeElement)) {
+      enterDraft = null;
+      return;
+    }
+    // Give ChatGPT its normal opportunity to clear first, then use its undoable
+    // editor transaction. Any intervening input invalidates this snapshot.
+    const clearAt = enterDraft.clearAt ??= Date.now() + PUMP_INTERVAL_MS;
+    if (Date.now() < clearAt) return;
+    enterDraft = null;
+    void context.run(() => replaceComposerText(composer, ""));
+  }
+
   function observeDraftAppend(event) {
+    if (enterDraft?.composer.contains(event.target)) enterDraft = null;
     if (!context.active() || !nativeDraft || !nativeDraft.composer.contains(event.target)
       || nativeDraft.appended) return;
     const { composer, text, deadline } = nativeDraft;
@@ -2315,7 +2357,11 @@
       event.stopImmediatePropagation();
       // Invoke the verified Send control. ChatGPT's Enter handler can take
       // a different action from the control displayed by the composer.
-      clickNormalSend(send);
+      enterDraft = text.trim() && !hasComposerContext(composer) && !composerMentions(composer).length
+        ? { composer, text, key: conversationKey(), pathname: location.pathname,
+            turns: roleTurns("user"), until: Date.now() + SUBMIT_TIMEOUT_MS }
+        : null;
+      if (!clickNormalSend(send)) enterDraft = null;
       return;
     }
 
@@ -2338,6 +2384,9 @@
   window.addEventListener("ghrc:reasoning-selection-complete", schedulePump);
 
   document.addEventListener("input", (event) => {
+    // A host clear is already handled; any edit (even a replacement with the
+    // same text) means the user or another feature owns the current draft.
+    if (enterDraft?.composer.contains(event.target)) enterDraft = null;
     if (nativeDraft?.composer.contains(event.target)
       && !normalizedText(composerText(nativeDraft.composer)).startsWith(nativeDraft.text)) nativeDraft = null;
     if (event.target?.closest?.('#prompt-textarea, [data-composer-markdown][contenteditable="true"]')) scheduleMount();

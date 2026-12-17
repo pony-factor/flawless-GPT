@@ -122,8 +122,15 @@ async function fixture({ active = false, voice = false, editable = true, stored 
       if (window.active) { window.stops++; if (!window.deferStop) window.finish(); return; }
       if (window.rejectSend || !read().trim()) return;
       sent.push(read().trim());
-      addTurn('user'); addTurn('assistant');
-      clear(); window.active = true; update();
+      addTurn('user');
+      if (window.retainSubmittedDraft) {
+        const user = [...document.querySelectorAll('[data-message-author-role="user"]')].at(-1);
+        if (user) user.textContent = window.acknowledgedText ?? read().trim();
+        if (window.acknowledgementRoute) history.replaceState({}, '', window.acknowledgementRoute);
+      }
+      addTurn('assistant');
+      if (!window.retainSubmittedDraft) clear();
+      window.active = true; update();
     });
     if (active) { addTurn('user'); addTurn('assistant'); }
     else if (location.pathname.startsWith('/c/') && !loadingHistory) {
@@ -150,6 +157,53 @@ async function fixture({ active = false, voice = false, editable = true, stored 
   else if (!delayQueueStorage) await page.waitForFunction(() => window.storageListeners.length > 0);
   page.errors = errors;
   return page;
+}
+
+for (const [route, acknowledgementRoute] of [['/', '/c/retained'], ['/c/test', '']]) {
+  test(`native Enter clears only confirmed retained text at ${route}`, async () => {
+    const p = await fixture({ route });
+    try {
+      await p.evaluate(route => {
+        window.retainSubmittedDraft = true;
+        window.acknowledgementRoute = route;
+      }, acknowledgementRoute);
+      const field = p.locator('[data-composer-markdown]');
+      await field.fill('Sent but retained');
+      await field.press('Enter');
+      await p.waitForFunction(() => window.read() === '');
+      assert.deepEqual(await p.evaluate(() => window.sent), ['Sent but retained']);
+      assert.deepEqual(p.errors, []);
+    } finally {
+      await p.close();
+    }
+  });
+}
+
+for (const mode of ['rejected', 'different turn', 'edited same text']) {
+  test(`native Enter preserves retained drafts when ${mode}`, async () => {
+    const p = await fixture({ route: '/', editable: false });
+    try {
+      await p.evaluate(mode => {
+        window.retainSubmittedDraft = true;
+        window.rejectSend = mode === 'rejected';
+        if (mode === 'different turn') window.acknowledgedText = 'Different acknowledgement';
+        if (mode === 'edited same text') {
+          button.addEventListener('click', () => editor.dispatchEvent(
+            new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText' })
+          ));
+        }
+      }, mode);
+      const field = p.locator('#prompt-textarea');
+      await field.fill('Keep this draft');
+      await field.press('Enter');
+      await p.waitForTimeout(850);
+      assert.equal(await field.inputValue(), 'Keep this draft');
+      assert.equal(await p.evaluate(() => window.sent.length), mode === 'rejected' ? 0 : 1);
+      assert.deepEqual(p.errors, []);
+    } finally {
+      await p.close();
+    }
+  });
 }
 
 test('PR request sends from an empty composer in a saved chat', async () => {
