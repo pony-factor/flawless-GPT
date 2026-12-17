@@ -23,9 +23,9 @@
     return Math.sign(ranks[target] - ranks[current]);
   };
   // Missing or generic labels are not evidence of a wrong setting.
-  function knownMismatch(current, expected, currentEffort) {
+  function knownMismatch(current, expected, currentEffort, target = HIGH) {
     return Boolean((current && expected && compare(current, expected) < 0)
-      || ["instant", "light", "low", "standard", "medium", EXTRA].includes(currentEffort));
+      || (currentEffort !== target && ["instant", "light", "low", "standard", "medium", HIGH, EXTRA].includes(currentEffort)));
   }
   if (typeof module !== "undefined" && module.exports) {
     module.exports = { version, compare, newest, desired, matches, effort, sliderDirection, knownMismatch };
@@ -35,6 +35,7 @@
   const context = globalThis.__ghrcExtensionContext;
   if (!context?.active()) return;
   const SETTING = "forceHighThinking", EXTRA_SETTING = "showExtraHighSendButton";
+  const LEVEL_SETTING = "preferredThinkingLevel";
   const CACHE_KEY = "forceHighThinkingConfirmedTargets";
   const CHECK_INTERVAL = 5 * 60 * 1000;
   const MENU_QUERY = '[role="menu"], [role="listbox"]';
@@ -89,27 +90,28 @@
   const route = () => location.href;
   const action = input => queue()?.findActionButton?.(input) || nativeSend(input);
 
-  let force = false, extraButton = false, loaded = false, epoch = 0, restoreRequired = false;
+  let preferred = HIGH, force = false, extraButton = false, loaded = false, epoch = 0, restoreRequired = false;
   let active = null, internalClick = false, menuSession = null;
   let latestKnown = null, lastAttempt = 0, cached = null;
   let extraAvailable = false, warmControl = null, warmRoute = "", mountScheduled = false;
   let status = "", draftRevision = 0;
   const on = () => force || extraButton || restoreRequired;
-  const mismatch = () => knownMismatch(modelValue(modelControl()), latestKnown, level(effortControl()));
+  const mismatch = () => knownMismatch(modelValue(modelControl()), latestKnown, level(effortControl()), preferred);
+  const levelTitle = () => preferred === HIGH ? "High" : "Standard";
   function readCache(value) {
     if (!value || !Array.isArray(value.model) || value.model.length !== 2
       || !value.model.every(n => Number.isSafeInteger(n) && n >= 0)
       || !Number.isFinite(value.checkedAt) || value.checkedAt > Date.now()
-      || value.effort !== HIGH) return null;
+      || ![HIGH, "standard"].includes(value.effort)) return null;
     return value;
   }
-  function rememberHigh(model, probedExtra) {
-    cached = { model: model.version, effort: HIGH, checkedAt: Date.now(),
+  function rememberHigh(model, probedExtra, target = preferred) {
+    cached = { model: model.version, effort: target, checkedAt: Date.now(),
       extraAvailable, probedExtra };
     latestKnown = model.version;
     void context.run(() => chrome.storage.local.set({ [CACHE_KEY]: cached }));
   }
-  const cacheFresh = () => cached && Date.now() - cached.checkedAt < CHECK_INTERVAL
+  const cacheFresh = () => cached && cached.effort === preferred && Date.now() - cached.checkedAt < CHECK_INTERVAL
     && (!extraButton || cached.probedExtra);
   function report(message) {
     status = message;
@@ -239,6 +241,7 @@
         return Boolean(await waitFor(() => level(effortControl()) === target, valid));
       }
       // Never drive a slider to its maximum blindly: High may be below Extra High.
+      let seekingHigh = probe && target === "standard";
       for (let steps = 0; steps < 12 && valid(); steps++) {
         const current = level(effortControl()) || effort(slider.getAttribute("aria-valuetext"));
         const now = Number(slider.getAttribute("aria-valuenow"));
@@ -246,8 +249,9 @@
         const min = Number(slider.getAttribute("aria-valuemin") || 0);
         if (current === HIGH) extraAvailable = Number.isFinite(max) && max > now;
         if (current === EXTRA) extraAvailable = true;
-        if (current === target) return true;
-        const direction = sliderDirection(current, target);
+        if (current === HIGH || current === EXTRA || now >= max) seekingHigh = false;
+        if (current === target && !seekingHigh) return true;
+        const direction = sliderDirection(current, seekingHigh ? HIGH : target);
         if (!direction || !Number.isFinite(now) || !Number.isFinite(max) || !Number.isFinite(min)
           || (direction > 0 ? now >= max : now <= min)) return false;
         key(slider.closest('[role="menuitem"]') || slider, direction > 0 ? "ArrowRight" : "ArrowLeft");
@@ -294,7 +298,7 @@
   async function refreshHigh(valid) {
     lastAttempt = Date.now();
     const startRoute = route();
-    const selected = await select(HIGH, () => valid() && route() === startRoute, extraButton);
+    const selected = await select(preferred, () => valid() && route() === startRoute, extraButton);
     if (selected && valid() && route() === startRoute) {
       restoreRequired = false;
       rememberHigh(selected, extraButton);
@@ -311,7 +315,7 @@
     await begin("high", valid => refreshHigh(() => valid() && input === composer() && route() === startRoute));
     if (input !== composer() || startRoute !== route()) return false;
     if (on() && mismatch()) {
-      report("The current model or reasoning level is not High on the newest known GPT. Message not sent.");
+      report("The current model or reasoning level does not match " + levelTitle() + " on the newest known GPT. Message not sent.");
       return false;
     }
     report("");
@@ -386,11 +390,12 @@
         return submitted;
       } finally {
         // Even an unacknowledged or cancelled attempt must not leave Extra High armed.
-        const restored = await select(HIGH, () => context.active(), extraButton);
+        const target = preferred;
+        const restored = await select(target, () => context.active() && target === preferred, extraButton);
         if (restored) {
           restoreRequired = false;
-          rememberHigh(restored, extraButton);
-        } else report("High restoration could not be confirmed; normal sends only pause for a known mismatch.");
+          rememberHigh(restored, extraButton, target);
+        } else report(levelTitle() + " restoration could not be confirmed; normal sends only pause for a known mismatch.");
       }
     });
   }
@@ -440,7 +445,7 @@
       if (button.parentElement !== anchor.parentElement || button.nextElementSibling !== anchor) anchor.before(button);
       const disabled = Boolean(active || !extraAvailable || !idleForExtra(input));
       if (button.disabled !== disabled) button.disabled = disabled;
-      const title = !extraAvailable ? "Extra High is not confirmed available" : "Send once with Extra High (returns to High afterward)";
+      const title = !extraAvailable ? "Extra High is not confirmed available" : "Send once with Extra High (returns to " + levelTitle() + " afterward)";
       if (button.title !== title) button.title = title;
     }
     let notice = document.getElementById("ghrc-reasoning-status");
@@ -479,7 +484,8 @@
     epoch++;
     warmControl = null;
     lastAttempt = 0;
-    extraAvailable = Boolean(cached?.extraAvailable);
+    preferred = settings[LEVEL_SETTING] === "standard" ? "standard" : HIGH;
+    extraAvailable = Boolean(cached?.effort === preferred && cached.extraAvailable);
     force = Boolean(settings[SETTING]);
     extraButton = Boolean(settings[EXTRA_SETTING]);
     loaded = true;
@@ -508,8 +514,9 @@
   observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true,
     attributeFilter: ["aria-expanded", "aria-disabled", "aria-selected", "aria-checked", "aria-valuenow", "data-selected-reasoning-effort", "data-selected-model", "disabled", "hidden", "data-state"] });
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && (changes[SETTING] || changes[EXTRA_SETTING])) {
+    if (area === "local" && (changes[SETTING] || changes[EXTRA_SETTING] || changes[LEVEL_SETTING])) {
       apply({ [SETTING]: changes[SETTING] ? changes[SETTING].newValue : force,
+        [LEVEL_SETTING]: changes[LEVEL_SETTING] ? changes[LEVEL_SETTING].newValue : preferred,
         [EXTRA_SETTING]: changes[EXTRA_SETTING] ? changes[EXTRA_SETTING].newValue : extraButton });
     }
   });
@@ -529,7 +536,7 @@
     delete globalThis.__ghrcReasoningPolicy;
   });
   void context.run(async () => {
-    const settings = await chrome.storage.local.get({ [SETTING]: false, [EXTRA_SETTING]: false, [CACHE_KEY]: {} });
+    const settings = await chrome.storage.local.get({ [SETTING]: false, [EXTRA_SETTING]: false, [LEVEL_SETTING]: HIGH, [CACHE_KEY]: {} });
     cached = readCache(settings[CACHE_KEY]);
     latestKnown = cached?.model || null;
     apply(settings);

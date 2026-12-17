@@ -67,8 +67,8 @@
     preference.innerHTML = `
       <input id="force-high-thinking" type="checkbox" />
       <span>
-        <strong>Always use latest GPT at High</strong>
-        <small>Checks the newest available numbered GPT model and High reasoning before ordinary sends.</small>
+        <strong id="use-preferred-thinking-level">Use latest GPT at High</strong>
+        <small>Checks the newest available numbered GPT model and your selected reasoning level before ordinary sends.</small>
       </span>
     `;
     if (disableWorkPreference) disableWorkPreference.insertAdjacentElement("afterend", preference);
@@ -77,6 +77,35 @@
   }
   bindCheckbox(highInput, FORCE_HIGH_SETTING_KEY, false);
 
+  if (highInput && !document.getElementById("preferred-thinking-level")) {
+    const preference = document.createElement("label");
+    preference.className = "preference";
+    preference.innerHTML = `
+      <input id="preferred-thinking-level" type="range" min="0" max="1" step="1" value="1" />
+      <span><strong>Thinking level: <output for="preferred-thinking-level">High</output></strong>
+      <small>Standard or High for ordinary sends. Extra High remains a separate one-shot action.</small></span>
+    `;
+    highInput.closest("label.preference").after(preference);
+    const slider = preference.querySelector("input"), output = preference.querySelector("output");
+    const render = () => {
+      output.textContent = slider.value === "0" ? "Standard" : "High";
+      slider.setAttribute("aria-valuetext", output.textContent);
+      const toggleTitle = document.getElementById("use-preferred-thinking-level");
+      if (toggleTitle) toggleTitle.textContent = "Use latest GPT at " + output.textContent;
+    };
+    slider.setAttribute("aria-label", "Preferred thinking level");
+    render();
+    const report = globalThis.__ghrcSettingsContext?.report || console.error;
+    void chrome.storage.local.get({ preferredThinkingLevel: "high" }).then(settings => {
+      slider.value = settings.preferredThinkingLevel === "standard" ? "0" : "1";
+      render();
+    }).catch(report);
+    slider.addEventListener("input", render);
+    slider.addEventListener("change", () => {
+      void chrome.storage.local.set({ preferredThinkingLevel: slider.value === "0" ? "standard" : "high" }).catch(report);
+    });
+  }
+
   if (chatInteractionFieldset && !document.getElementById("show-extra-high-send-button")) {
     const preference = document.createElement("label");
     preference.className = "preference";
@@ -84,10 +113,10 @@
       <input id="show-extra-high-send-button" type="checkbox" />
       <span>
         <strong>Show Extra High Send button</strong>
-        <small>Send a single message with Extra High using an icon beside Send. Ordinary sends use latest GPT at High while this is enabled.</small>
+        <small>Send a single message with Extra High using an icon beside Send. Ordinary sends return to your selected thinking level while this is enabled.</small>
       </span>
     `;
-    if (highInput) highInput.closest("label.preference").after(preference);
+    if (highInput) (document.getElementById("preferred-thinking-level") || highInput).closest("label.preference").after(preference);
     else chatInteractionFieldset.append(preference);
     bindCheckbox(preference.querySelector("input"), "showExtraHighSendButton", false);
   }
