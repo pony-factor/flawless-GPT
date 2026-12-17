@@ -10,6 +10,6 @@ The diagnostic and storage-handling changes in f63413112fbf4dd0665839c020ca9eb3f
 - [ ] Repeat the fixture in Brave and verify an actual unpacked extension reload. Brave 1.101.66 could not start in the test environment because the process socket is unavailable.
 - [x] Run all Node tests, including jsdom (581 passed locally on Node 24.24.0).
 - [ ] Run the complete browser regression suite for the follow-up branch.
-- [x] Confirm the original fix's required regression aggregate: [run 49971320584](https://github.com/pony-factor/flawless-GPT/actions/runs/49971320584) passed all 23 jobs.
+- [x] Confirm the original fix's required regression aggregate: [run 49971320584](https://github.com/pony-factor/flawless-GPT/actions/runs/49971320584) passed all 22 jobs. The [main follow-up run](https://github.com/pony-factor/flawless-GPT/actions/runs/49972020076) also passed all 22 jobs, including the required aggregate.
 
 The reported user action and original stack are still unknown. The local browser fixture covers the identified storage failure, not the original live-site incident.
