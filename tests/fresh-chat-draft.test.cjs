@@ -80,6 +80,7 @@ test('dispatcher and other intentional composer input remains after a fresh star
 test('new SPA chats clear stale text and history navigation preserves a draft', async t => {
   const { window, input } = fixture(t, { url: 'https://chatgpt.com/c/original' });
   input.textContent = 'Previous text';
+  await Promise.resolve();
   window.history.pushState(null, '', '/?temporary-chat=true');
   window.dispatchEvent(new window.Event('ghrc:route-change'));
   await Promise.resolve();
@@ -223,4 +224,18 @@ test('generated comment variants clear twice-restored cold text but not ordinary
   await Promise.resolve();
   assert.equal(input.textContent, marked);
   assert.equal(deletes(), 1);
+});
+
+test('SPA startup preserves a different restored draft and any unattributed text', async t => {
+  for (const prior of ['', 'Previous draft']) {
+    const { window, input, deletes } = fixture(t, { url: 'https://chatgpt.com/c/original' });
+    input.textContent = prior;
+    await Promise.resolve();
+    window.history.pushState(null, '', '/');
+    window.dispatchEvent(new window.Event('ghrc:route-change'));
+    input.textContent = 'A different draft restored by ChatGPT';
+    await Promise.resolve();
+    assert.equal(input.textContent, 'A different draft restored by ChatGPT');
+    assert.equal(deletes(), 0);
+  }
 });

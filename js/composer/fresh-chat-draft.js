@@ -110,6 +110,9 @@
     // A browser tab opened directly at the homepage has no authoritative
     // New Chat action. Do not clear an ordinary or unattributable draft there.
     if (initialHome && !staleSpellcheck) return;
+    // A route change alone does not prove that newly hydrated text is stale:
+    // allow deletion only for an exact match to the observed prior draft.
+    if (!initialHome && (!knownRestore || text !== knownRestore)) return;
     const itsChip = node => staleSpellcheck?.some(chip =>
       node === chip || chip.contains(node) || (input.contains(node) && node.contains(chip))
     );

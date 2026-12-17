@@ -60,9 +60,13 @@ test('native Chromium deletion, focus preservation, and repeat New Chat', async 
     assert.equal(await input.textContent(), 'Intentional draft');
     await page.getByRole('button', { name: 'New chat' }).click();
     await page.waitForFunction(() => !document.querySelector('#prompt-textarea').textContent);
-    await input.evaluate(node => { node.textContent = 'Late restore'; });
+    await input.evaluate(node => { node.textContent = 'Intentional draft'; });
     await page.waitForFunction(() => !document.querySelector('#prompt-textarea').textContent);
+    await input.evaluate(node => { node.textContent = 'Different restored draft'; });
+    await page.waitForTimeout(250);
+    assert.equal(await input.textContent(), 'Different restored draft');
     await input.click();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
     await page.keyboard.type('New intentional draft');
     await page.waitForTimeout(250);
     assert.equal(await input.textContent(), 'New intentional draft');
