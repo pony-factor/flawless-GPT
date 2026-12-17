@@ -176,42 +176,44 @@ html.dark #github-repositories-for-chatgpt {
 }
 
 #github-repositories-for-chatgpt .ghrc-search-area {
+  --ghrc-search-width: min(520px, 100%);
+  --ghrc-search-plus-size: 28px;
+  --ghrc-search-plus-gap: 4px;
   border-bottom: 1px solid var(--ghrc-border);
-  padding: 12px 16px;
   position: relative;
 }
 
+#github-repositories-for-chatgpt .ghrc-search-area:has(.ghrc-search-override-toggle) {
+  /* Reserve equal space for the standalone + on both sides. */
+  --ghrc-search-width: min(520px, calc(100% - 2 * (var(--ghrc-search-plus-size) + var(--ghrc-search-plus-gap))));
+}
+
 #github-repositories-for-chatgpt .ghrc-search-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 680px;
   margin: 0 auto;
+  position: relative;
+  width: var(--ghrc-search-width);
 }
 
 #github-repositories-for-chatgpt .ghrc-search {
   align-items: center;
   background: var(--ghrc-canvas);
-  border: 1px solid var(--ghrc-border);
   border-radius: 6px;
-  display: flex;
-  margin: 0 auto;
-  flex: 1;
-  max-width: 520px;
-  min-width: 0;
+  box-shadow: inset 0 0 0 1px var(--ghrc-border);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-height: 36px;
-  padding: 0 8px 0 11px;
 }
 
 #github-repositories-for-chatgpt .ghrc-search:focus-within {
-  border-color: var(--ghrc-accent);
-  box-shadow: 0 0 0 1px var(--ghrc-accent);
+  box-shadow: inset 0 0 0 2px var(--ghrc-accent);
 }
 
 #github-repositories-for-chatgpt .ghrc-search-github-icon {
   fill: var(--ghrc-fg-muted);
-  flex: 0 0 18px;
+  grid-area: 1 / 1;
   height: 18px;
+  margin-inline-start: 12px;
+  pointer-events: none;
   width: 18px;
 }
 
@@ -219,11 +221,12 @@ html.dark #github-repositories-for-chatgpt {
   background: transparent;
   border: 0;
   color: var(--ghrc-fg);
-  flex: 1;
   font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  min-width: 80px;
+  grid-area: 1 / 1;
+  min-width: 0;
   outline: 0;
-  padding: 6px 9px;
+  padding: 6px 104px 6px 38px;
+  width: 100%;
 }
 
 #github-repositories-for-chatgpt .ghrc-search input::placeholder {
@@ -236,10 +239,17 @@ html.dark #github-repositories-for-chatgpt {
   border-radius: 4px;
   color: var(--ghrc-fg-muted);
   font: 10px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+  grid-area: 1 / 1;
+  justify-self: end;
+  margin-inline-end: 8px;
+  max-width: 88px;
+  overflow: hidden;
   padding: 1px 5px;
+  pointer-events: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-#github-repositories-for-chatgpt .ghrc-search-override-toggle,
 #github-repositories-for-chatgpt .ghrc-search-override-form button {
   background: var(--ghrc-canvas-subtle);
   border: 1px solid var(--ghrc-border);
@@ -251,7 +261,23 @@ html.dark #github-repositories-for-chatgpt {
 }
 
 #github-repositories-for-chatgpt .ghrc-search-override-toggle {
-  flex-shrink: 0;
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: var(--ghrc-fg);
+  cursor: pointer;
+  display: grid;
+  font: 18px/1 system-ui, sans-serif;
+  height: var(--ghrc-search-plus-size);
+  inset-inline-start: calc(100% + var(--ghrc-search-plus-gap));
+  padding: 0;
+  place-items: center;
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--ghrc-search-plus-size);
 }
 
 #github-repositories-for-chatgpt .ghrc-search-override-form {
@@ -259,8 +285,8 @@ html.dark #github-repositories-for-chatgpt {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 10px auto 0;
-  max-width: 680px;
+  padding: 10px;
+  z-index: 4;
 }
 
 #github-repositories-for-chatgpt .ghrc-search-override-form[hidden] {
@@ -304,6 +330,7 @@ html.dark #github-repositories-for-chatgpt {
   outline-offset: 2px;
 }
 
+#github-repositories-for-chatgpt .ghrc-search-override-form,
 #github-repositories-for-chatgpt .ghrc-search-results {
   background: var(--ghrc-canvas);
   border: 1px solid var(--ghrc-border);
@@ -311,13 +338,11 @@ html.dark #github-repositories-for-chatgpt {
   box-shadow: 0 8px 24px rgba(1, 4, 9, 0.22);
   left: 50%;
   max-height: min(440px, 55vh);
-  max-width: 520px;
   overflow-y: auto;
   position: absolute;
   top: calc(100% - 8px);
   transform: translateX(-50%);
-  width: calc(100% - 32px);
-  z-index: 3;
+  width: var(--ghrc-search-width);
 }
 
 #github-repositories-for-chatgpt .ghrc-columns {
@@ -745,8 +770,7 @@ html.dark #github-repositories-for-chatgpt {
     align-items: flex-start;
   }
 
-  #github-repositories-for-chatgpt .ghrc-public-notice,
-  #github-repositories-for-chatgpt .ghrc-search kbd {
+  #github-repositories-for-chatgpt .ghrc-public-notice {
     display: none;
   }
 
