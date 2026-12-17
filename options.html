@@ -60,9 +60,9 @@
 
       <form id="settings-form">
         <section id="settings-panel-github" class="standalone-settings-panel" role="tabpanel" aria-labelledby="settings-tab-github">
-        <details id="token-settings" class="settings-foldout" open>
+        <details id="token-settings" class="settings-foldout">
           <summary>
-            <span>GitHub tokens</span>
+            <span>Legacy GitHub tokens</span>
             <span id="token-summary" class="summary-meta">Not configured</span>
           </summary>
           <div class="foldout-body">
@@ -70,7 +70,7 @@
               Add your GitHub access and preferences below. After setup, click the extension icon in the browser toolbar any time to reopen this menu.
             </p>
             <p class="help">
-              Optional. Add <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">fine-grained tokens</a> to show private repositories and every repository each token can access. Tokens are encrypted before being stored and remain available across normal extension updates.
+              For older setups only. Saved tokens are encrypted and can be cleared here.
             </p>
             <div id="github-tokens" class="token-list"></div>
             <div class="token-actions">

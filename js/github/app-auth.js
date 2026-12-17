@@ -4,6 +4,8 @@
   const KEY_STORE_NAME = "keys";
   const KEY_ID = "github-app-session-aes-gcm-v1";
   const SESSION_STORAGE_KEY = "encryptedGithubAppSessionV1";
+  const APP_PREFERRED_KEY = "githubAppPreferredV1";
+  const SESSION_LOCK = "ghrc-github-app-session";
   const CLIENT_ID_STORAGE_KEY = "githubAppClientId";
   const APP_SLUG_STORAGE_KEY = "githubAppSlug";
   const AUTH_SERVICE_URL = "http://127.0.0.1:8787";
@@ -147,32 +149,51 @@
     });
   }
 
-  async function saveSession(
-    session,
-    { invalidateRepositories = true, notifyAuthChange = true } = {},
-  ) {
-    const updates = {
-      [SESSION_STORAGE_KEY]: await encryptSession(session),
-    };
-    if (notifyAuthChange) {
-      updates[AUTH_MARKER_KEY] = [{ githubApp: true, revision: crypto.randomUUID() }];
-    }
-    await chrome.storage.local.set(updates);
-    if (invalidateRepositories) {
-      await chrome.storage.local.remove(REPOSITORY_CACHE_KEY);
-    }
+  function withSessionLock(update) {
+    // Settings and the MV3 worker share this extension origin. Serialize
+    // mutations so a refresh cannot overwrite an intervening disconnect.
+    return navigator.locks.request(SESSION_LOCK, update);
   }
 
-  async function readStoredSession() {
-    const stored = await chrome.storage.local.get({ [SESSION_STORAGE_KEY]: null });
-    if (!stored[SESSION_STORAGE_KEY]) return null;
-    return decryptSession(stored[SESSION_STORAGE_KEY]);
+  function readAppState() {
+    return chrome.storage.local.get({
+      [SESSION_STORAGE_KEY]: null,
+      [APP_PREFERRED_KEY]: false,
+      [AUTH_MARKER_KEY]: [],
+    });
+  }
+
+  function prefersApp(stored) {
+    return Boolean(stored[SESSION_STORAGE_KEY] || stored[APP_PREFERRED_KEY]
+      || Array.isArray(stored[AUTH_MARKER_KEY]) && stored[AUTH_MARKER_KEY]
+        .some(entry => typeof entry?.githubApp === "boolean"));
+  }
+
+  async function saveSession(session, { replacing = null } = {}) {
+    const encrypted = await encryptSession(session);
+    return withSessionLock(async () => {
+      if (replacing) {
+        const stored = await readAppState();
+        if (stored[SESSION_STORAGE_KEY]?.ciphertext !== replacing.ciphertext) {
+          throw new Error("GitHub authorization changed while refreshing. Try again.");
+        }
+      } else {
+        await chrome.storage.local.remove(REPOSITORY_CACHE_KEY);
+      }
+      const updates = { [SESSION_STORAGE_KEY]: encrypted, [APP_PREFERRED_KEY]: true };
+      if (!replacing) updates[AUTH_MARKER_KEY] = [{ githubApp: true, revision: crypto.randomUUID() }];
+      await chrome.storage.local.set(updates);
+    });
   }
 
   async function clearSession() {
-    await chrome.storage.local.remove([SESSION_STORAGE_KEY, REPOSITORY_CACHE_KEY]);
-    await chrome.storage.local.set({
-      [AUTH_MARKER_KEY]: [{ githubApp: false, revision: crypto.randomUUID() }],
+    return withSessionLock(async () => {
+      await chrome.storage.local.remove(REPOSITORY_CACHE_KEY);
+      await chrome.storage.local.set({
+        [SESSION_STORAGE_KEY]: null,
+        [APP_PREFERRED_KEY]: true,
+        [AUTH_MARKER_KEY]: [{ githubApp: false, revision: crypto.randomUUID() }],
+      });
     });
   }
 
@@ -212,7 +233,7 @@
     };
   }
 
-  async function refreshSession(session) {
+  async function refreshSession(session, entry) {
     if (!session?.refreshToken) {
       if (!session?.expiresAt) return session;
       throw new Error("GitHub App authorization expired. Reconnect GitHub.");
@@ -238,20 +259,19 @@
 
     const refreshed = sessionFromTokenPayload(payload, clientId, session);
     refreshed.authMethod = session.authMethod;
-    await saveSession(refreshed, {
-      invalidateRepositories: false,
-      notifyAuthChange: false,
-    });
+    await saveSession(refreshed, { replacing: entry });
     return refreshed;
   }
 
   async function loadSession({ refresh = true } = {}) {
-    const session = await readStoredSession();
-    if (!session) return null;
+    const stored = await readAppState();
+    const entry = stored[SESSION_STORAGE_KEY];
+    if (!entry) return null;
+    const session = await decryptSession(entry);
     if (!refresh || !session.expiresAt || Date.now() < session.expiresAt - REFRESH_SKEW_MS) {
       return session;
     }
-    return refreshSession(session);
+    return refreshSession(session, entry);
   }
 
   async function getAccessToken() {
@@ -424,6 +444,9 @@
     const tokenTitle = tokenSettings.querySelector("summary span:first-child");
     if (tokenTitle) tokenTitle.textContent = "Legacy GitHub tokens";
     tokenSettings.open = false;
+    const legacyNote = document.createElement("p");
+    legacyNote.className = "help";
+    tokenSettings.querySelector(".foldout-body")?.prepend(legacyNote);
 
     const showLocalStatus = (message, state = "") => {
       localStatus.textContent = message;
@@ -431,10 +454,15 @@
     };
 
     async function render() {
-      const [config, session] = await Promise.all([
+      const [config, stored, session] = await Promise.all([
         loadConfig(),
+        readAppState(),
         loadSession({ refresh: false }).catch(() => null),
       ]);
+      const hasSession = Boolean(stored[SESSION_STORAGE_KEY]);
+      legacyNote.textContent = prefersApp(stored)
+        ? "Legacy tokens are no longer used for repository access on this installation. Clear them if you no longer need them."
+        : "Connect GitHub is recommended. Existing legacy tokens continue to work until you connect.";
       clientIdInput.value = config.clientId;
       slugInput.value = config.appSlug;
       appLink.href = config.appSlug ? `https://github.com/apps/${encodeURIComponent(config.appSlug)}` : "";
@@ -442,11 +470,11 @@
       appLink.hidden = !config.appSlug;
       developer.open = !config.clientId || !config.appSlug;
       installButton.disabled = !config.appSlug;
-      disconnectButton.disabled = !session;
-      connectButton.textContent = session ? "Reconnect GitHub" : "Connect GitHub";
+      disconnectButton.disabled = !hasSession;
+      connectButton.textContent = prefersApp(stored) ? "Reconnect GitHub" : "Connect GitHub";
       summary.textContent = session
         ? `Connected${session.login ? ` as @${session.login}` : ""}`
-        : "Not connected";
+        : hasSession ? "Saved session unavailable. Reconnect GitHub." : "Not connected";
     }
 
     async function persistConfig() {
@@ -519,9 +547,15 @@
       ...globalThis.TokenVault,
       __githubAppPatched: true,
       async loadTokens({ refresh = true } = {}) {
-        const stored = await chrome.storage.local.get({ [SESSION_STORAGE_KEY]: null });
-        if (!stored[SESSION_STORAGE_KEY]) return legacyLoadTokens();
-        const session = await loadSession({ refresh });
+        const stored = await readAppState();
+        if (!prefersApp(stored)) return legacyLoadTokens();
+        if (!stored[SESSION_STORAGE_KEY]) return [];
+        let session = await loadSession({ refresh });
+        // Cached repository payloads may use a still-valid credential while
+        // refresh runs in the background, but never an already-expired token.
+        if (!refresh && session?.expiresAt && session.expiresAt <= Date.now()) {
+          session = await loadSession({ refresh: true });
+        }
         const token = session?.accessToken || "";
         if (!token) throw new Error("GitHub App is connected but no usable access token is available.");
         return [{

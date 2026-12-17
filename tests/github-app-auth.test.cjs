@@ -143,3 +143,104 @@ test("extension rejects callback state mismatches before redeeming a login", asy
   await assert.rejects(context.GitHubAppAuth.connect(), /invalid callback/);
   assert.deepEqual(requests, ["http://127.0.0.1:8787/health"]);
 });
+
+async function workerFixture({ state = {}, fetchImpl } = {}) {
+  const sessionKey = "encryptedGithubAppSessionV1";
+  const key = await webcrypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const storage = { ...state };
+  const legacy = { label: "Saved legacy", token: "legacy-test-placeholder" };
+  let legacyLoads = 0;
+  let queue = Promise.resolve();
+  const context = {
+    crypto: webcrypto, TextEncoder, TextDecoder, URL, URLSearchParams, btoa, atob,
+    fetch: fetchImpl || (async () => assert.fail("Unexpected network request")),
+    navigator: { locks: { request: (_name, update) => {
+      const result = queue.then(update);
+      queue = result.catch(() => {});
+      return result;
+    } } },
+    TokenVault: { loadTokens: async () => { legacyLoads++; return [legacy]; } },
+    chrome: { storage: { local: {
+      get: async defaults => ({ ...defaults, ...structuredClone(storage) }),
+      set: async updates => Object.assign(storage, structuredClone(updates)),
+      remove: async names => { for (const name of [].concat(names)) delete storage[name]; },
+    } } },
+    indexedDB: { open: () => {
+      const request = {
+        result: { close() {}, transaction: () => ({ objectStore: () => ({
+          get: () => {
+            const read = { result: key };
+            queueMicrotask(() => read.onsuccess());
+            return read;
+          },
+        }) }) },
+      };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    } },
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve("../js/github/app-auth.js"), "utf8"), context);
+  const seedSession = async (overrides = {}) => {
+    const iv = webcrypto.getRandomValues(new Uint8Array(12));
+    const bytes = Buffer.from(JSON.stringify({
+      clientId: CLIENT_ID, login: "example", authMethod: "web_flow",
+      accessToken: "app-test-placeholder", refreshToken: "refresh-test-placeholder",
+      expiresAt: Date.now() + 60 * 60_000,
+      ...overrides,
+    }));
+    const ciphertext = await webcrypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes);
+    storage[sessionKey] = { version: 1, iv: Buffer.from(iv).toString("base64"),
+      ciphertext: Buffer.from(ciphertext).toString("base64") };
+  };
+  return { context, legacy, legacyLoads: () => legacyLoads, seedSession, storage, sessionKey };
+}
+
+test("disconnecting an App session never reactivates stored legacy credentials", async () => {
+  const f = await workerFixture({ state: { repositoryPayloadCacheV1: { payload: {} } } });
+  const read = () => f.context.TokenVault.loadTokens({ refresh: false });
+  assert.equal((await read())[0].token, f.legacy.token);
+  await f.seedSession();
+  assert.equal((await read())[0].token, "app-test-placeholder");
+  await f.context.GitHubAppAuth.clearSession();
+  assert.equal((await read()).length, 0);
+  assert.equal(f.legacyLoads(), 1);
+  assert.equal(f.storage[f.sessionKey], null);
+  assert.equal(f.storage.githubAppPreferredV1, true);
+  assert.equal(f.storage.repositoryPayloadCacheV1, undefined);
+
+  // Earlier builds signaled disconnect through the legacy notification marker.
+  const migrated = await workerFixture({ state: { githubTokens: [{ githubApp: false }] } });
+  assert.equal((await migrated.context.TokenVault.loadTokens()).length, 0);
+  assert.equal(migrated.legacyLoads(), 0);
+});
+
+test("an expired App credential must refresh before authorizing cached results", async () => {
+  let available = true;
+  const f = await workerFixture({ fetchImpl: async url => {
+    assert.equal(url, "http://127.0.0.1:8787/refresh");
+    if (!available) throw new Error("offline");
+    return { ok: true, json: async () => ({ access_token: "new-app-credential", expires_in: 3600 }) };
+  } });
+  const read = () => f.context.TokenVault.loadTokens({ refresh: false });
+  await f.seedSession({ expiresAt: Date.now() - 1000 });
+  assert.equal((await read())[0].token, "new-app-credential");
+  available = false;
+  await f.seedSession({ expiresAt: Date.now() - 1000 });
+  await assert.rejects(read(), /login service is unavailable/);
+  assert.equal(f.legacyLoads(), 0);
+});
+
+test("a refresh already in flight cannot revive a disconnected session", async () => {
+  let begin, finish;
+  const began = new Promise(resolve => { begin = resolve; });
+  const response = new Promise(resolve => { finish = resolve; });
+  const f = await workerFixture({ fetchImpl: async () => { begin(); return response; } });
+  await f.seedSession({ expiresAt: Date.now() - 1000 });
+  const pending = f.context.TokenVault.loadTokens();
+  await began;
+  await f.context.GitHubAppAuth.clearSession();
+  finish({ ok: true, json: async () => ({ access_token: "late-app-credential", expires_in: 3600 }) });
+  await assert.rejects(pending, /authorization changed/);
+  assert.equal((await f.context.TokenVault.loadTokens()).length, 0);
+  assert.equal(f.legacyLoads(), 0);
+});

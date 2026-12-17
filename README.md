@@ -28,21 +28,14 @@ of the cannon, with obscured portions reconstructed.
 2. Open `chrome://extensions` in Chrome or `brave://extensions` in Brave.
 3. Turn on **Developer mode**.
 4. Select **Load unpacked** and choose this repository's folder.
-5. In the setup page that opens, add a fine-grained GitHub token, public
-   GitHub accounts, or both.
+5. In the setup page, choose **Connect GitHub** to link the GitHub App, or add public GitHub accounts to browse without signing in.
 6. Open or refresh [ChatGPT](https://chatgpt.com/).
 
 After setup, click the extension icon in the browser toolbar to open the compact
 settings menu. Select **Full settings** there whenever you want the standalone
 settings page with the complete layout and artwork.
 
-Without a token, the extension displays public repositories from the accounts
-entered in settings. With one or more tokens, it also displays every repository
-those tokens can access. Token labels are local identifiers; repository access
-comes from each token's GitHub settings. Tokens and GitHub accounts can be
-added, removed, or reordered at any time. Existing single-token settings are
-migrated automatically. Use a fine-grained token with read-only access to only
-the repository metadata the extension should display.
+Without a linked GitHub App session, the extension can show public repositories from accounts entered in settings. After you link the App, private access is limited to the repositories available to both the signed-in user and the App installation.
 
 The **Open clipboard URL** button on New Chat opens recognized web and local
 `file:///` links in the current tab. If the clipboard does not contain a
@@ -54,7 +47,9 @@ the current tab; this feature does not upload its contents.
 
 ### GitHub App login
 
-Connect GitHub opens the Flawless Pony GitHub App's browser authorization page and returns to the extension automatically. Choose repositories to install the app on a personal account or organization and select its repository access.
+Connect GitHub opens the Flawless Pony GitHub App's browser authorization page and returns to the extension automatically. Use **Choose repositories** to select the personal or organization installation and its repositories. For repository listing, configure the App with read-only **Metadata** repository permission; no write permission is needed for listing.
+
+The extension refreshes expiring credentials. **Disconnect** removes the browser session and clears its repository cache; **Reconnect GitHub** authorizes again. To revoke the installation itself, manage it in GitHub. Existing legacy tokens continue to work before switching to the App. They stay encrypted until explicitly cleared, but are not used after switching, even when the App is expired or disconnected.
 
 The small local login service exchanges GitHub's authorization code; the extension stores the resulting session in its encrypted browser vault. The service listens only on `127.0.0.1:8787`, accepts the configured extension identity, and keeps access tokens out of redirect URLs.
 
