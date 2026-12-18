@@ -116,7 +116,7 @@ test("cached dashboard controls and highlights mount before the host page finish
         window.startupFrames = [];
         function sample() {
           const welcome = document.querySelector(".home-composer-anchor");
-          const composer = document.querySelector("form");
+          const composer = document.querySelector("#prompt-textarea")?.closest("form");
           startupFrames.push({
             welcomeVisible: !!welcome.getClientRects().length,
             top: composer?.getBoundingClientRect().top,
@@ -213,6 +213,50 @@ test("cached dashboard controls and highlights mount before the host page finish
     assert.equal(state.styled, "flex");
     assert.ok(state.imageHeight > 0 && state.imageHeight < 50);
     assert.equal(state.launcher, true);
+    // Clearing a composer can leave its editor unmounted while React swaps in
+    // the empty one. No visible frame should show the repository panel missing
+    // or reset to a one-line loading shell, and its existing controls must stay.
+    const composerGapFrames = await page.evaluate(async () => {
+      const original = document.querySelector("#github-repositories-for-chatgpt");
+      const originalHeight = original.getBoundingClientRect().height;
+      const editor = document.querySelector("#prompt-textarea");
+      const oldForm = editor.closest("form");
+      editor.textContent = "Synthetic draft";
+      const replacement = oldForm.cloneNode(true);
+      replacement.querySelector("#prompt-textarea").textContent = "";
+      editor.addEventListener("input", () => {
+        if (!editor.textContent) oldForm.remove();
+      });
+      editor.focus();
+      const selection = getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.execCommand("delete");
+      if (oldForm.isConnected) throw new Error("Fixture did not unmount after clearing the editor");
+      const frames = [];
+      const sample = () => new Promise(resolve => requestAnimationFrame(() => {
+        const widget = document.querySelector("#github-repositories-for-chatgpt");
+        frames.push({
+          sameNode: widget === original,
+          height: widget?.getBoundingClientRect().height ?? 0,
+          repos: widget?.querySelectorAll(".ghrc-repository").length ?? 0,
+        });
+        resolve();
+      }));
+      for (let frame = 0; frame < 8; frame++) await sample();
+      original.parentElement?.insertBefore(replacement, original);
+      // Keep the regression deterministic on broken builds which detached the panel.
+      if (!replacement.isConnected) document.querySelector('[class~="group/home-composer-layout"]').append(replacement);
+      for (let frame = 0; frame < 8; frame++) await sample();
+      return { frames, originalHeight };
+    });
+    assert.ok(composerGapFrames.originalHeight > 100);
+    assert.ok(composerGapFrames.frames.every(frame =>
+      frame.sameNode && frame.repos === 1 && Math.abs(frame.height - composerGapFrames.originalHeight) <= 1
+    ), JSON.stringify(composerGapFrames));
+
     // The real manifest and shared storage listener must hide only the native
     // plus trigger, including when ChatGPT replaces it after hydration.
     await page.evaluate(() => {
@@ -604,6 +648,41 @@ test("cached dashboard controls and highlights mount before the host page finish
     await restartedWidget.waitFor({ state: "detached" });
     await restartedControl.evaluate(() => chrome.storage.local.set({ hideRepositoryDashboard: false, showRepositorySearch: true }));
     await restartedWidget.locator(".ghrc-columns .ghrc-repository").waitFor();
+
+    // A genuinely missing composer may not leave an orphan panel forever.
+    const persistentGap = await restartedPage.evaluate(async () => {
+      const form = document.querySelector("#prompt-textarea").closest("form");
+      const parent = form.parentElement;
+      const widget = document.querySelector("#github-repositories-for-chatgpt");
+      const started = performance.now();
+      form.remove();
+      const removedAfter = await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          observer.disconnect();
+          reject(new Error("The dashboard did not leave after the composer swap grace"));
+        }, 2500);
+        const observer = new MutationObserver(() => {
+          if (widget.isConnected) return;
+          clearTimeout(timeout);
+          observer.disconnect();
+          resolve(performance.now() - started);
+        });
+        observer.observe(parent, { childList: true });
+      });
+      parent.prepend(form);
+      return removedAfter;
+    });
+    assert.ok(persistentGap >= 1400 && persistentGap < 2500, String(persistentGap));
+    await restartedWidget.locator(".ghrc-columns .ghrc-repository").waitFor();
+
+    // Leaving the homepage is not a composer swap. Remove the dashboard on
+    // that route change instead of keeping it for the full grace period.
+    await restartedPage.evaluate(() => {
+      document.querySelector("#prompt-textarea").closest("form").remove();
+      history.pushState(null, "", "/c/fixture-conversation");
+      window.dispatchEvent(new Event("ghrc:route-change"));
+    });
+    await restartedWidget.waitFor({ state: "detached", timeout: 750 });
   } finally {
     releaseStalledResponses();
     t.signal.removeEventListener("abort", abort);
