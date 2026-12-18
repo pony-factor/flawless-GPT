@@ -3,6 +3,7 @@ importScripts(
   "../links/image-recovery-worker.js",
   "../dashboard/highlighted-pages-worker.js",
   "../chat/notification-settings.js",
+  "../composer/fresh-chat-tab-worker.js",
   "../core/service-worker.js",
   "../links/clipboard-url-navigation.js",
   "../links/native-split-view.js",
