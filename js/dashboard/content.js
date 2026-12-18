@@ -2,6 +2,7 @@
   const context = globalThis.__ghrcExtensionContext;
   if (!context?.active()) return;
   const WIDGET_ID = "github-repositories-for-chatgpt";
+  const COMPOSER_SWAP_GRACE_MS = 1500;
   const REPOSITORIES_READY_ATTR = "data-ghrc-repositories-ready";
   const NEW_CHAT_ATTR = "data-ghrc-new-chat";
   const HIDE_DICTATION_ATTR = "data-ghrc-hide-dictation";
@@ -27,6 +28,7 @@
   const REPOSITORIES_PER_COLUMN = 7;
   const DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
   let mountScheduled = false;
+  let composerSwapTimer = null;
   let dashboardPreferences = null;
   let dashboardPreferenceRevision = 0;
   let repositoryRequest = null;
@@ -69,13 +71,6 @@
 
   function isDashboardPage() {
     return location.pathname === "/";
-  }
-
-  function isNewChatPage() {
-    return isDashboardPage()
-      && Boolean(document.querySelector(
-        '#prompt-textarea, [data-composer-markdown][contenteditable="true"]',
-      ));
   }
 
   function findComposer() {
@@ -1363,35 +1358,52 @@
     return widget;
   }
 
+  function stopWaitingForComposer() {
+    if (composerSwapTimer !== null) clearTimeout(composerSwapTimer);
+    composerSwapTimer = null;
+  }
+
+  function removeWidget(widget) {
+    widget?.remove();
+    layoutObserver?.disconnect();
+    observedLayoutContainer = null;
+  }
+
+  function waitForComposer(widget) {
+    if (!widget || composerSwapTimer !== null) return;
+    // React can briefly unmount the editor when it replaces the filled
+    // composer with a blank one. Don't collapse an otherwise ready homepage
+    // dashboard, or rebuild and refetch its controls, in that gap.
+    composerSwapTimer = window.setTimeout(() => {
+      composerSwapTimer = null;
+      if (context.active() && isDashboardPage() && !findComposer()) {
+        removeWidget(document.getElementById(WIDGET_ID));
+      }
+    }, COMPOSER_SWAP_GRACE_MS);
+  }
+
   function mountWidget() {
     if (!context.active()) return;
     const existingWidget = document.getElementById(WIDGET_ID);
 
-    if (!isNewChatPage()) {
+    if (!isDashboardPage()) {
+      stopWaitingForComposer();
       restoreRepositorySearchFocus = false;
-      existingWidget?.remove();
-      layoutObserver?.disconnect();
-      observedLayoutContainer = null;
-      // Keep the early homepage layout while React is still adding the composer.
-      if (!isDashboardPage()) clearPageAdjustments();
+      removeWidget(existingWidget);
+      clearPageAdjustments();
       return;
     }
 
     const composer = findComposer();
-    if (!composer) return;
-    applyPageAdjustments(composer);
-
-    if (!isDashboardPage()) {
-      existingWidget?.remove();
-      layoutObserver?.disconnect();
-      observedLayoutContainer = null;
+    if (!composer) {
+      waitForComposer(existingWidget);
       return;
     }
+    stopWaitingForComposer();
+    applyPageAdjustments(composer);
 
     if (!dashboardPreferences || (dashboardPreferences.hideRepositoryDashboard && !dashboardPreferences.showRepositorySearch)) {
-      existingWidget?.remove();
-      layoutObserver?.disconnect();
-      observedLayoutContainer = null;
+      removeWidget(existingWidget);
       return;
     }
 
@@ -1515,6 +1527,7 @@
   scheduleMount();
   const observer = new MutationObserver(scheduleMount);
   context.onStop(() => {
+    stopWaitingForComposer();
     observer.disconnect();
     layoutObserver?.disconnect();
     window.removeEventListener("resize", scheduleMount);
