@@ -189,3 +189,61 @@ test('fresh tabs clear restored blank-title Spellcheck jobs but existing and exp
     await browser.close();
   }
 });
+
+test('only opted-in, browser-confirmed new tabs clear ordinary text, and can restore it', async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE });
+  try {
+    const context = await browser.newContext();
+    let markup;
+    await context.route('https://chatgpt.com/**', route => route.fulfill({
+      contentType: 'text/html', body: markup,
+    }));
+    for (const [enabled, allowed, suffix, expected, rich] of [
+      [true, true, '/', true],
+      [false, true, '/', false],
+      [true, false, '/', false],
+      [true, true, '/c/conversation', false],
+      [true, true, '/?prompt=explicit', false],
+      [true, true, '/', false, 'attachment'],
+      [true, true, '/', false, 'formatting'],
+      [true, true, '/', false, 'heading'],
+      [true, true, '/', false, 'styled'],
+    ]) {
+      const page = await context.newPage();
+      const formats = { formatting: '<strong>Draft from another tab</strong>',
+        heading: '<h2>Draft from another tab</h2>', styled: '<p style="color: red">Draft from another tab</p>' };
+      markup = formats[rich]
+        ? '<form><div id="prompt-textarea" contenteditable="true">' + formats[rich] + '</div></form>'
+        : '<form><textarea id="prompt-textarea">Draft from another tab</textarea>' +
+          (rich === 'attachment' ? '<span data-filename="example.png">example.png</span>' : '') + '</form>';
+      await page.goto('https://chatgpt.com' + suffix);
+      await page.evaluate(({ enabled, allowed }) => {
+        window.__ghrcExtensionContext = { active: () => true, onStop() {} };
+        window.chrome = {
+          storage: { local: { get: async () => ({ blankNewBrowserTabs: enabled }) } },
+          runtime: { sendMessage: async () => ({ allowed }) },
+        };
+      }, { enabled, allowed });
+      await page.addScriptTag({ path: path.join(__dirname, '../js/composer/fresh-chat-draft.js') });
+      const input = page.locator('#prompt-textarea');
+      const restore = page.getByRole('button', { name: 'Restore previous draft' });
+      if (expected) {
+        await restore.waitFor();
+        assert.equal(await input.inputValue(), '');
+        await input.fill('A new intentional draft');
+        assert.equal(await restore.isDisabled(), true);
+        await input.fill('');
+        await restore.click();
+        assert.equal(await input.inputValue(), 'Draft from another tab');
+        assert.equal(await restore.count(), 0);
+      } else {
+        await page.waitForTimeout(150);
+        assert.equal(await (formats[rich] ? input.textContent() : input.inputValue()), 'Draft from another tab');
+        assert.equal(await restore.count(), 0);
+      }
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

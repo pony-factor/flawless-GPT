@@ -27,6 +27,59 @@
   let knownRestore;
   let timer;
   let deadline;
+  let freshTabClaimed = false;
+  let recovery;
+
+  function dropRecovery() {
+    recovery?.button.remove();
+    recovery = undefined;
+  }
+
+  function updateRecovery(text) {
+    const disabled = Boolean(text.trim());
+    if (recovery && recovery.button.disabled !== disabled) recovery.button.disabled = disabled;
+  }
+
+  function rememberDraft(form, draft, plainText) {
+    if (recovery) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Restore previous draft';
+    button.title = 'Put the cleared text back into this empty composer.';
+    button.dataset.ghrcRestoreFreshDraft = '';
+    form.after(button);
+    recovery = { button, draft };
+    button.addEventListener('click', () => {
+      const target = composer();
+      if (!target || read(target).trim() || route !== routeKey()) return;
+      disarm();
+      target.focus({ preventScroll: true });
+      if (target instanceof HTMLTextAreaElement) {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(target, plainText);
+        target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: plainText }));
+      } else {
+        document.execCommand('insertText', false, plainText);
+      }
+      if (read(target).trim()) dropRecovery();
+    });
+  }
+
+  async function claimFreshTab() {
+    // A navigation timing entry alone cannot distinguish a new tab from a
+    // later typed URL or a duplicate. Require the worker's one-use document ID.
+    if (location.href !== 'https://chatgpt.com/' || window.opener
+      || document.referrer || !globalThis.chrome?.runtime?.sendMessage) return;
+    try {
+      const settings = await chrome.storage.local.get({ blankNewBrowserTabs: false });
+      if (settings.blankNewBrowserTabs !== true || !watching || !initialHome || !context.active()) return;
+      const result = await chrome.runtime.sendMessage({ action: 'claimFreshChatTab' });
+      if (result?.allowed !== true || !watching || !initialHome || !context.active()) return;
+      freshTabClaimed = true;
+      check();
+    } catch {
+      // Reloaded extensions and older browsers fail closed.
+    }
+  }
 
   function routeKey() {
     return location.pathname + location.search;
@@ -58,6 +111,13 @@
     return input?.value ?? input?.textContent ?? '';
   }
 
+  function isPlainDraft(input) {
+    return [...input.querySelectorAll('*')].every(node =>
+      (node.tagName === 'P' && !node.attributes.length)
+      || (node.tagName === 'BR' && (!node.attributes.length
+        || (node.attributes.length === 1 && node.className === 'ProseMirror-trailingBreak'))));
+  }
+
   function restoredSpellcheck(input) {
     if (!initialHome || location.pathname !== '/' || location.search || location.hash || !input) return null;
     const text = read(input);
@@ -73,6 +133,7 @@
   function disarm() {
     watching = false;
     initialHome = false;
+    freshTabClaimed = false;
     knownRestore = undefined;
     lastAttempt = undefined;
     if (timer !== undefined) clearInterval(timer);
@@ -107,9 +168,15 @@
     // inherit a Fractured-generated Spellcheck job from another tab. Only
     // exempt that single recognized inline chip, never other embedded content.
     const staleSpellcheck = restoredSpellcheck(input);
-    // A browser tab opened directly at the homepage has no authoritative
-    // New Chat action. Do not clear an ordinary or unattributable draft there.
-    if (initialHome && !staleSpellcheck) return;
+    // The opt-in only handles plain text and is authorized by the browser
+    // for this exact startup document, not merely by being at the homepage.
+    const optedIn = initialHome && freshTabClaimed && !staleSpellcheck;
+    if (initialHome && !staleSpellcheck && !optedIn) return;
+    if (optedIn && ((recovery && text !== recovery.draft) || !isPlainDraft(input))) {
+      disarm();
+      return;
+    }
+    const plainText = optedIn ? (input.value ?? input.innerText ?? text) : null;
     // A route change alone does not prove that newly hydrated text is stale:
     // allow deletion only for an exact match to the observed prior draft.
     if (!initialHome && (!knownRestore || text !== knownRestore)) return;
@@ -166,6 +233,7 @@
       }
     } finally {
       clearing = false;
+      if (optedIn && !read(input).trim()) rememberDraft(form, text, plainText);
     }
   }
 
@@ -174,12 +242,14 @@
     if (watching && performance.now() >= deadline) disarm();
     if (watching) clearRestoredDraft();
     else previousDraft = read(editor());
+    if (recovery) updateRecovery(read(composer()));
   }
 
   function onRouteChange(event) {
     const next = routeKey();
     if (next === route && event.type !== 'popstate') return;
     const stale = previousDraft;
+    dropRecovery();
     route = next;
     previousDraft = undefined;
     if (event.type === 'popstate') disarm();
@@ -204,6 +274,7 @@
       disarm();
     }
     previousDraft = read(input);
+    if (recovery) updateRecovery(previousDraft);
   }
 
   function onClick(event) {
@@ -239,6 +310,7 @@
   window.addEventListener('popstate', onRouteChange, true);
   context.onStop(() => {
     disarm();
+    dropRecovery();
     observer.disconnect();
     for (const type of EDIT_EVENTS) document.removeEventListener(type, reserveEditedDraft, true);
     document.removeEventListener('click', onClick, true);
@@ -246,6 +318,9 @@
     window.removeEventListener('ghrc:route-change', onRouteChange);
     window.removeEventListener('popstate', onRouteChange, true);
   });
-  if (!['reload', 'back_forward'].includes(performance.getEntriesByType('navigation')[0]?.type)) arm(undefined, true);
+  if (!['reload', 'back_forward'].includes(performance.getEntriesByType('navigation')[0]?.type)) {
+    arm(undefined, true);
+    void claimFreshTab();
+  }
   check();
 })();
