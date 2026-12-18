@@ -3125,3 +3125,29 @@ test('details sidebar completion cannot release a queued prompt during main-conv
   assert.deepEqual(p.errors, []);
   await p.close();
 });
+
+test('the Dot composer without a recognized form keeps its draft and does not report an action error', async () => {
+  const p = await fixture({ route: '/dots/synthetic' });
+  try {
+    const warnings = [];
+    p.on('console', message => {
+      if (message.type() === 'warning' && message.text().includes('Flawless ChatGPT action failed'))
+        warnings.push(message.text());
+    });
+    await p.evaluate(() => {
+      const composer = document.querySelector('[data-composer-markdown]');
+      const form = composer.closest('form');
+      form.before(composer);
+      form.remove();
+    });
+    await p.getByRole('textbox').fill('Synthetic Dot draft');
+    const queued = await p.evaluate(() => __ghrcMessageQueue.enqueueComposerMessage());
+    assert.deepEqual(warnings, []);
+    assert.equal(queued, false);
+    assert.equal(await p.getByRole('textbox').textContent(), 'Synthetic Dot draft');
+    assert.deepEqual(await p.evaluate(() => Object.values(storage.queuedChatMessages || {}).flat()), []);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    await p.close();
+  }
+});

@@ -175,6 +175,9 @@
   }
 
   async function captureComposerContext(composer) {
+    // An editor on a different host surface may not have a supported form.
+    // Without that form, attachment and app state cannot safely be captured.
+    if (!findComposerForm(composer)) return null;
     const state = composerContext(composer);
     if (state.unknown || state.fileTokens.some(file => !file)
       || new Set(state.fileTokens).size !== state.fileTokens.length) return null;
