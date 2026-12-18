@@ -142,3 +142,50 @@ test('late duplicate plaintext comment restores clear without touching user typi
     assert.equal(await input.textContent(), 'Keep my new draft');
   } finally { await browser.close(); }
 });
+
+test('fresh tabs clear restored blank-title Spellcheck jobs but existing and explicit-launch tabs keep them', async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE });
+  try {
+    const context = await browser.newContext();
+    const plain = 'Spellcheck Only\nGenerate a title and proofread this GitHub issue or pull request draft.\n'
+      + 'The title is blank: generate a concise, specific 4–12 word title that describes the body.\n'
+      + 'Input JSON: {"title":"","body":"Fixture"}';
+    await context.route('https://chatgpt.com/**', route => route.fulfill({
+      contentType: 'text/html',
+      body: '<form><div id="prompt-textarea" contenteditable="true" style="min-height:30px"></div></form>',
+    }));
+    for (const [suffix, withChip, shouldClear] of [
+      ['/c/previous', true, false],
+      ['/?fractured-spellcheck=job', false, false],
+      ['/', true, true],
+      ['/', false, true],
+    ]) {
+      const page = await context.newPage();
+      await page.goto('https://chatgpt.com' + suffix);
+      await page.evaluate(() => {
+        window.__ghrcExtensionContext = { active: () => true, onStop() {} };
+      });
+      await page.addScriptTag({ path: path.join(__dirname, '../js/composer/fresh-chat-draft.js') });
+      const input = page.locator('#prompt-textarea');
+      await input.evaluate((node, { draft, withChip }) => {
+        if (withChip) {
+          node.innerHTML = '<p><span contenteditable="false" app-mention-path="app://plugin_43d792ea86848191ab2ffc62c8fcd3c7">Spellcheck Only</span></p>';
+          node.append(document.createTextNode(draft.replace(/^Spellcheck Only\n/, '')));
+        } else {
+          node.textContent = draft;
+        }
+        node.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      }, { draft: plain, withChip });
+      if (shouldClear) {
+        await page.waitForFunction(() => !document.querySelector('#prompt-textarea').textContent, null, { timeout: 1200 });
+        assert.equal(await input.textContent(), '');
+      } else {
+        await page.waitForTimeout(150);
+        assert.match(await input.textContent(), /Input JSON:/);
+      }
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

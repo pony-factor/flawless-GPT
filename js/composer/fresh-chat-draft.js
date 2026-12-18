@@ -13,7 +13,7 @@
     '[data-file-name]',
   ].join(', ');
   const SPELLCHECK_MENTION = '[app-mention-path="app://plugin_43d792ea86848191ab2ffc62c8fcd3c7"]';
-  const SPELLCHECK_HEADING = /^\s*(Spellcheck Only\s*)?Spellcheck this GitHub issue or pull request (?:draft|comment)\./i;
+  const SPELLCHECK_HEADING = /^\s*(Spellcheck Only\s*)?(?:Spellcheck this GitHub issue or pull request (?:draft|comment)|Generate a title and proofread this GitHub issue or pull request draft)\./i;
   const BOOT_ATTR = 'data-ghrc-homepage-booting';
   const EDIT_EVENTS = ['beforeinput', 'input', 'paste', 'drop', 'compositionstart'];
   const WATCH_MS = 15000;
