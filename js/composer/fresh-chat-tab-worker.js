@@ -10,12 +10,16 @@
 
   chrome.tabs.onCreated.addListener(tab => {
     prune();
-    // Known openers include links and dispatcher tabs. Tab metadata can omit
-    // restricted browser URLs, so a missing URL is not proof of a blank tab.
-    if (!Number.isInteger(tab.id) || Number.isInteger(tab.openerTabId)) return;
+    // Brave assigns the previous tab as opener even when the browser itself
+    // opens its configured new-tab start page. Defer that distinction until
+    // the first top-level commit; an opener is still disqualifying for links,
+    // dispatcher tabs, and ordinary typed URLs.
+    if (!Number.isInteger(tab.id)) return;
     const starts = [tab.url, tab.pendingUrl].filter(Boolean);
     if (starts.some(url => !blank(url) && !home(url))) return;
-    tabs.set(tab.id, { created: Date.now(), sawBlank: starts.some(blank) });
+    tabs.set(tab.id, {
+      created: Date.now(), sawBlank: starts.some(blank), hasOpener: Number.isInteger(tab.openerTabId),
+    });
   });
 
   chrome.webNavigation.onCreatedNavigationTarget.addListener(({ tabId }) => tabs.delete(tabId));
@@ -33,9 +37,11 @@
       return;
     }
     const qualifiers = event.transitionQualifiers || [];
+    const browserStartPage = event.transitionType === 'start_page';
     if (!home(event.url) || !event.documentId || event.transitionType === 'reload'
       || qualifiers.includes('forward_back') || qualifiers.includes('from_api')
-      || (!tab.sawBlank && !['typed', 'generated'].includes(event.transitionType))) {
+      || (tab.hasOpener && !browserStartPage)
+      || (!browserStartPage && !tab.sawBlank && !['typed', 'generated'].includes(event.transitionType))) {
       tabs.delete(event.tabId);
       return;
     }
