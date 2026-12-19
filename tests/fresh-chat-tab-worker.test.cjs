@@ -52,12 +52,26 @@ test('a fresh opener-free typed homepage can be claimed without an observable bl
   assert.equal(browser.claim(), true);
 });
 
+test('Brave native new-tab start pages can have an opener and hidden initial URLs', () => {
+  const browser = fixture();
+  browser.create({ openerTabId: 8 });
+  browser.commit({ transitionType: 'start_page', transitionQualifiers: [] });
+  assert.equal(browser.claim({ documentId: 'different-document' }), false);
+  assert.equal(browser.claim(), true);
+  assert.equal(browser.claim(), false);
+});
+
 test('reload, history/duplicate, later navigation, unknown startup and explicit launches fail closed', () => {
   for (const [created, transition, between] of [
     [{ pendingUrl: 'chrome://newtab/' }, { transitionType: 'reload' }],
     [{ pendingUrl: url }, { transitionType: 'reload' }],
     [{ pendingUrl: 'chrome://newtab/' }, { transitionQualifiers: ['forward_back'] }],
     [{ pendingUrl: url, openerTabId: 8 }, { transitionType: 'typed' }],
+    [{ openerTabId: 8 }, { transitionType: 'link' }],
+    [{ openerTabId: 8 }, { transitionType: 'start_page', transitionQualifiers: ['from_api'] }],
+    [{ openerTabId: 8 }, { transitionType: 'start_page', transitionQualifiers: ['forward_back'] }],
+    [{ openerTabId: 8 }, { transitionType: 'start_page' }, b => b.target()],
+    [{ openerTabId: 8 }, { transitionType: 'start_page', url: url + '?prompt=keep' }],
     [{ pendingUrl: url }, { transitionType: 'auto_toplevel' }],
     [{ pendingUrl: url }, { transitionType: 'typed' }, b => b.target()],
     [{ pendingUrl: 'chrome://newtab/' }, {}, b => b.commit({ url: 'https://example.org' })],
