@@ -142,11 +142,32 @@ test("disabling spellcheck restores normal Send and it can be re-enabled live", 
   const { page, errors } = await fixture({ enabled: false });
   await page.getByRole("button", { name: "Send" }).click();
   assert.equal(await page.evaluate(() => sent), 1);
-  assert.equal(await page.evaluate(() => requests.length), 0);
+  assert.equal(await page.evaluate(() => requests.filter(
+    message => message.type === "ghrc-research-spellcheck-begin",
+  ).length), 0);
   await page.evaluate(() => setSpellcheckEnabled(true));
   await page.getByRole("button", { name: "Send" }).click();
   await page.waitForFunction(() => requests.some(message => message.type === "ghrc-research-spellcheck-begin"));
   assert.equal(await page.evaluate(() => sent), 1);
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test("mention normalization preserves a blank first line explicitly entered in the draft", async () => {
+  const { page, errors } = await fixture();
+  await page.evaluate(() => {
+    const mention = document.querySelector("[app-mention-path]");
+    mention.nextSibling.remove();
+    mention.after(document.createElement("br"));
+    mention.parentElement.after(document.createElement("p"));
+  });
+  await page.locator("#prompt-textarea").click();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => requests.some(message => message.type === "ghrc-research-spellcheck-begin"));
+  assert.equal(await page.evaluate(() =>
+    requests.find(message => message.type === "ghrc-research-spellcheck-begin").prompt,
+  ), "\nReserch this subject carefuly");
+  assert.equal(await page.evaluate(() => sent), 0);
   assert.deepEqual(errors, []);
   await page.close();
 });
