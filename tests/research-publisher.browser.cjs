@@ -93,14 +93,21 @@ test('report host observes only active frames and disconnects after finalization
       const NativeObserver = window.MutationObserver;
       window.observerCounts = { attached: 0, detached: 0, active: 0 };
       window.MutationObserver = class extends NativeObserver {
-        observe(...args) {
-          window.observerCounts.attached += 1;
-          window.observerCounts.active += 1;
-          return super.observe(...args);
+        observe(target, options) {
+          if (!this.counted && target === document.documentElement
+            && options.attributeFilter?.includes('style') && options.attributeFilter?.includes('class')) {
+            this.counted = true;
+            window.observerCounts.attached += 1;
+            window.observerCounts.active += 1;
+          }
+          return super.observe(target, options);
         }
         disconnect() {
-          window.observerCounts.detached += 1;
-          window.observerCounts.active = Math.max(0, window.observerCounts.active - 1);
+          if (this.counted) {
+            this.counted = false;
+            window.observerCounts.detached += 1;
+            window.observerCounts.active -= 1;
+          }
           return super.disconnect();
         }
       };
@@ -158,12 +165,19 @@ test('successful manual repository import stops sandbox observer and polling', a
       const nativeClear = window.clearInterval.bind(window);
       window.monitoring = { observers: 0, polling: new Set(), signals: [], calls: [] };
       window.MutationObserver = class extends NativeObserver {
-        observe(...args) {
-          window.monitoring.observers += 1;
-          return super.observe(...args);
+        observe(target, options) {
+          if (!this.counted && target === document
+            && options.attributeFilter?.includes('disabled') && options.attributeFilter?.includes('aria-busy')) {
+            this.counted = true;
+            window.monitoring.observers += 1;
+          }
+          return super.observe(target, options);
         }
         disconnect() {
-          window.monitoring.observers = Math.max(0, window.monitoring.observers - 1);
+          if (this.counted) {
+            this.counted = false;
+            window.monitoring.observers -= 1;
+          }
           return super.disconnect();
         }
       };

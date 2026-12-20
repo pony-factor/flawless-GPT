@@ -136,6 +136,11 @@
         if (currentStatus && currentStatus.textContent !== failure) currentStatus.textContent = failure;
       } else {
         if (currentStatus) globalThis.__ghrcResearchImportStatus(currentStatus, result);
+        const button = scope.querySelector('.' + BUTTON);
+        if (button) {
+          button.setAttribute('aria-label', 'Report added to repo');
+          button.title = `${result.unchanged ? 'Already in' : 'Added to'} ${result.repository} (${result.branch})`;
+        }
         finalizeReport(doc);
       }
     } catch (error) {

@@ -16,7 +16,10 @@ test("custom composer placeholders update live, survive editor replacement, and 
       window.listeners = [];
       window.settings = {};
       window.chrome = { runtime: { id: "fixture" }, storage: {
-        local: { get: async defaults => ({ ...defaults, ...settings }) },
+        local: {
+          get: async defaults => ({ ...defaults, ...settings }),
+          set: async values => Object.assign(settings, values),
+        },
         onChanged: { addListener: listener => listeners.push(listener) },
       } };
       window.setPlaceholder = value => {

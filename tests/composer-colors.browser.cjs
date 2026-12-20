@@ -65,14 +65,19 @@ test('input outline follows the rounded ChatGPT composer surface and can be rese
     });
     const outline = (selector, property = 'outline') =>
       page.locator(selector).evaluate((el, prop) => getComputedStyle(el)[prop], property);
+    const expectedOutline = async selector => {
+      assert.equal(await outline(selector, 'outlineColor'), 'rgb(170, 187, 34)');
+      assert.equal(await outline(selector, 'outlineStyle'), 'solid');
+      assert.equal(await outline(selector, 'outlineWidth'), '2px');
+    };
     for (const selector of ['#home > div', '#thread > div', '#legacy']) {
-      assert.equal(await outline(selector), 'rgb(170, 187, 34) solid 2px');
+      await expectedOutline(selector);
     }
     for (const selector of ['#home', '#thread', '#unrelated']) {
       assert.equal(await outline(selector, 'outlineStyle'), 'none');
     }
     await page.locator('#thread [contenteditable]').focus();
-    assert.equal(await outline('#thread > div'), 'rgb(170, 187, 34) solid 2px');
+    await expectedOutline('#thread > div');
     await page.evaluate(() => document.documentElement.removeAttribute('data-ghrc-color-surface-outline'));
     assert.equal(await outline('#thread > div', 'outlineStyle'), 'none');
   } finally { await page.close(); }

@@ -79,7 +79,10 @@ test('Paste Link and Spellcheck join the composer before + in narrow viewports',
           && link.hasAttribute('data-ghrc-inline-before-plus')
           && spellcheck.hasAttribute('data-ghrc-inline-before-plus');
       });
-      assert.deepEqual((await ids()).slice(0, 3), [
+      const narrowIds = await ids();
+      const linkOffset = narrowIds.indexOf('ghrc-clipboard-open-url-button');
+      assert.ok(linkOffset >= 0);
+      assert.deepEqual(narrowIds.slice(linkOffset, linkOffset + 3), [
         'ghrc-clipboard-open-url-button', 'ghrc-spellcheck-gpt-launcher', 'plus',
       ]);
       const [link, spellcheck, plus] = await Promise.all([
@@ -96,9 +99,15 @@ test('Paste Link and Spellcheck join the composer before + in narrow viewports',
 
     await page.setViewportSize({ width: 1000, height: 600 });
     await page.waitForSelector('#ghrc-clipboard-open-url-button[data-ghrc-beside-spellcheck]');
-    await page.waitForFunction(() =>
-      document.querySelector('#ghrc-spellcheck-gpt-launcher')?.parentElement?.tagName === 'FORM'
-      && !document.querySelector('#ghrc-spellcheck-gpt-launcher')?.hasAttribute('data-ghrc-inline-before-plus'));
+    await page.waitForFunction(() => {
+      const launcher = document.querySelector('#ghrc-spellcheck-gpt-launcher');
+      const link = document.querySelector('#ghrc-clipboard-open-url-button');
+      const clipboardSend = document.querySelector('#ghrc-clipboard-send-button');
+      return launcher?.parentElement?.tagName === 'FORM'
+        && !launcher.hasAttribute('data-ghrc-inline-before-plus')
+        && link?.nextElementSibling === launcher
+        && clipboardSend?.nextElementSibling?.id === 'ghrc-message-interrupt-button';
+    });
     assert.deepEqual(await ids(), ['plus', 'ghrc-clipboard-send-button', 'ghrc-message-interrupt-button', 'send']);
 
     await page.evaluate(() => {

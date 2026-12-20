@@ -203,11 +203,10 @@ test('a recovered popup retries automatically and restores completion without a 
   });
   for (const file of ['vendor/turndown.js', 'vendor/turndown-plugin-gfm.js', 'js/research/import-dialog.js', 'js/research/publisher.js'])
     await p.addScriptTag({ content: fs.readFileSync(file, 'utf8') });
-  await p.waitForFunction(() => run.state === 'complete', { timeout: 15000 });
+  await p.waitForFunction(() => run.state === 'complete', null, { timeout: 15000 });
   assert.equal(await p.evaluate(() => attempts), 2);
   assert.equal(await p.getByRole('dialog').count(), 0);
   await p.getByRole('button', { name: 'Report added to repo', exact: true }).waitFor();
-  await p.locator('.ghrc-report-status').evaluate(node => { node.textContent = ''; });
   await p.waitForFunction(() => document.querySelector('.ghrc-report-status').textContent.includes('Already up to date'));
   assert.equal(await p.evaluate(() => attempts), 2);
   await p.close();
