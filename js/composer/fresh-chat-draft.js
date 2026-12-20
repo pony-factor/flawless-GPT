@@ -113,10 +113,66 @@
   }
 
   function isPlainDraft(input) {
-    return [...input.querySelectorAll('*')].every(node =>
-      (node.tagName === 'P' && !node.attributes.length)
-      || (node.tagName === 'BR' && (!node.attributes.length
-        || (node.attributes.length === 1 && node.className === 'ProseMirror-trailingBreak'))));
+    const generatedLinkAttrs = new Set([
+      'class', 'data-appearance', 'data-breakable-url', 'data-font-weight', 'data-layout',
+      'data-rich-text-generated-autolink', 'data-tone', 'data-underline-on-hover',
+      'rich-link-source-app-id', 'text-link-href',
+    ]);
+    const generatedIconAttrs = new Set([
+      'aria-hidden', 'class', 'contenteditable', 'data-appearance', 'data-font-weight',
+      'data-inline-url-icon', 'data-layout', 'data-tone', 'data-underline-on-hover',
+    ]);
+    const hasOnlyAttrs = (node, names) => [...node.attributes].every(attr => names.has(attr.name));
+    const generatedLink = node => {
+      if (!node?.matches('span[data-rich-text-generated-autolink][text-link-href]')
+        || !hasOnlyAttrs(node, generatedLinkAttrs)) return false;
+      try {
+        const href = new URL(node.getAttribute('text-link-href'));
+        const visible = new URL(node.textContent.trim());
+        // Never turn named or edited links into plain text during recovery.
+        return ['http:', 'https:'].includes(href.protocol) && visible.href === href.href;
+      } catch {
+        return false;
+      }
+    };
+    const generatedSelector = 'span[data-rich-text-generated-autolink][text-link-href]';
+    const iconSelector = 'span[aria-hidden="true"][contenteditable="false"][data-inline-url-icon].ProseMirror-widget';
+    const iconPaintAttrs = new Set([
+      'aria-hidden', 'class', 'd', 'fill', 'fill-rule', 'clip-rule', 'color', 'focusable',
+      'height', 'role', 'stroke', 'stroke-linecap', 'stroke-linejoin', 'stroke-width',
+      'transform', 'viewBox', 'width', 'xmlns',
+    ]);
+    const inertIconChild = node => {
+      if (node.tagName === 'SPAN') return node.attributes.length === 1 && node.hasAttribute('class');
+      if (!['svg', 'g', 'path'].includes(node.localName)
+        || node.namespaceURI !== 'http://www.w3.org/2000/svg' || !hasOnlyAttrs(node, iconPaintAttrs)) return false;
+      const safePaint = value => !value || /^(?:#[\da-f]{3,8}|[a-z]+)$/i.test(value);
+      return safePaint(node.getAttribute('fill')) && safePaint(node.getAttribute('stroke'))
+        && safePaint(node.getAttribute('color'))
+        && (!node.hasAttribute('aria-hidden') || node.getAttribute('aria-hidden') === 'true')
+        && (!node.hasAttribute('focusable') || node.getAttribute('focusable') === 'false')
+        && (!node.hasAttribute('role') || ['presentation', 'img'].includes(node.getAttribute('role')));
+    };
+    const inertIcon = node => {
+      if (node.textContent || !hasOnlyAttrs(node, generatedIconAttrs)
+        || ![...node.querySelectorAll('*')].every(inertIconChild)) return false;
+      const parentLink = node.parentElement?.closest(generatedSelector);
+      return [parentLink, node.previousElementSibling, node.nextElementSibling].some(generatedLink);
+    };
+    return [...input.querySelectorAll('*')].every(node => {
+      if (node.tagName === 'P') return !node.attributes.length;
+      if (node.tagName === 'BR') {
+        return !node.attributes.length
+          || (node.attributes.length === 1 && node.className === 'ProseMirror-trailingBreak');
+      }
+      const icon = node.closest(iconSelector);
+      if (icon) return icon === node ? inertIcon(icon) : inertIconChild(node);
+      if (node.tagName !== 'SPAN') return false;
+      if (node.attributes.length === 1 && node.hasAttribute('data-prompt-literal-paste')) return true;
+      if (node.matches(generatedSelector)) return generatedLink(node);
+      const parentLink = node.parentElement?.closest(generatedSelector);
+      return Boolean(generatedLink(parentLink) && node.attributes.length === 1 && node.hasAttribute('class'));
+    });
   }
 
   function restoredSpellcheck(input) {
