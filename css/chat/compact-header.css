@@ -11,8 +11,11 @@ html[data-ghrc-new-chat][data-ghrc-compact-header] main {
   padding-top: 0 !important;
 }
 
-/* The frame can redeclare the toolbar inset instead of inheriting it from the layout. */
-html[data-ghrc-new-chat][data-ghrc-compact-header]:not([data-ghrc-show-model-controls])
+/* Only the separate model toolbar needs a frame inset. */
+html[data-ghrc-new-chat][data-ghrc-compact-header]:is(
+  :not([data-ghrc-show-model-controls]),
+  :has(:is(form, [data-type="unified-composer"]) button:is([aria-label="Select ChatGPT model"], [aria-label="Select model"]))
+)
   :is([data-app-shell-main-content-layout], [data-app-shell-thread-edge-divider],
     :is([data-app-shell-main-content-layout], [data-app-shell-main-pane]) > [class~="@container/app-shell-main-content"]) {
   --app-shell-main-content-frame-top-offset: 0px !important;
@@ -25,8 +28,10 @@ html[data-ghrc-new-chat][data-ghrc-compact-header]
   align-content: start !important;
 }
 
-/* If the toolbar is visible, keep its inset and place the composer below it. */
-html[data-ghrc-new-chat][data-ghrc-compact-header][data-ghrc-show-model-controls]
+/* Place the composer below the toolbar when model controls are outside it. */
+html[data-ghrc-new-chat][data-ghrc-compact-header][data-ghrc-show-model-controls]:not(
+  :has(:is(form, [data-type="unified-composer"]) button:is([aria-label="Select ChatGPT model"], [aria-label="Select model"]))
+)
   [class~="group/home-composer-layout"] :is(.home-composer-centered, [class~="sm:home-composer-centered"]) {
   margin-top: 0 !important;
 }
