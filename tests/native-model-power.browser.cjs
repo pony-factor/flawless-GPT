@@ -9,7 +9,7 @@ const picker = `<!doctype html><title>Isolated picker fixture</title>
 <button aria-label="Select ChatGPT model" aria-controls="picker" aria-expanded="false">Model</button>
 <section id="picker" role="menu" aria-label="Select model" hidden></section>
 <section id="portal" role="menu" aria-label="Power panel" hidden>
-  <div role="menuitem" tabindex="0" aria-label="Power" aria-describedby="power-state power-help">•••••</div>
+  <div id="native-power-header"><div role="menuitem" tabindex="0" aria-label="Power" aria-describedby="power-state power-help">•••••</div></div>
 </section>
 <p id="power-state" role="status"></p><p id="power-help">Use Left and Right arrow keys to adjust power</p>
 <script>
@@ -61,12 +61,44 @@ test("the installed extension uses the native position, keeps keyboard controls,
     const save = first.getByRole("button", { name: "Use this power by default" });
     await save.waitFor();
     assert.equal(await slider.count(), 1);
+    assert.equal(await first.locator("#native-power-header button").count(), 0);
+    assert.equal(await first.locator("#portal > .ghrc-native-power-default").count(), 1);
     assert.equal(await slider.getAttribute("data-ghrc-native-model-power"), "");
     for (let i = 0; i < 4; i++) await slider.press("ArrowRight");
     assert.match(await first.locator("#power-state").textContent(), /Medium, 5 of 5/);
     await save.click();
     const saved = await worker.evaluate(() => chrome.storage.local.get("nativeModelPowerDefault"));
     assert.deepEqual(saved.nativeModelPowerDefault, { label: "Medium", position: 5, count: 5 });
+
+    const extensionId = new URL(worker.url()).host;
+    const preferences = await browser.newPage();
+    await preferences.goto("chrome-extension://" + extensionId + "/options.html");
+    await preferences.getByRole("tab", { name: "ChatGPT" }).click();
+    const overrides = [
+      ["Composer model display", "Text color", "#a13448"],
+      ["Composer model display", "Border color", "#2459af"],
+      ["Model picker popout", "Text color", "#478034"],
+      ["Model picker popout", "Border color", "#985237"],
+    ];
+    for (const [surface, feature, value] of overrides) {
+      await preferences.getByRole("checkbox", { name: "Override " + surface + " " + feature }).check();
+      await preferences.getByLabel(surface + " " + feature, { exact: true }).fill(value);
+    }
+    const trigger = first.getByRole("button", { name: "Select ChatGPT model" });
+    const popout = first.locator("#portal");
+    assert.equal(await trigger.evaluate(el => getComputedStyle(el).color), "rgb(161, 52, 72)");
+    assert.equal(await popout.evaluate(el => getComputedStyle(el).color), "rgb(71, 128, 52)");
+    assert.match(await trigger.evaluate(el => getComputedStyle(el).boxShadow), /rgb\(36, 89, 175\)/);
+    assert.match(await popout.evaluate(el => getComputedStyle(el).boxShadow), /rgb\(152, 82, 55\)/);
+    assert.equal(await first.locator("body").evaluate(el => el.style.length), 0);
+    await preferences.reload();
+    await preferences.getByRole("tab", { name: "ChatGPT" }).click();
+    assert.equal(await preferences.getByLabel("Model picker popout Text color", { exact: true }).inputValue(), "#478034");
+    await preferences.getByRole("checkbox", { name: "Override Model picker popout Text color" }).uncheck();
+    assert.equal(await popout.evaluate(el => el.style.getPropertyValue("--ghrc-native-power-popout-text")), "");
+    assert.equal(await popout.evaluate(el => el.style.getPropertyValue("--ghrc-native-power-popout-border")), "#985237");
+    await worker.evaluate(() => chrome.storage.local.set({ nativePowerPopoutText: "url(https://example.invalid/)" }));
+    assert.equal(await popout.evaluate(el => el.style.getPropertyValue("--ghrc-native-power-popout-text")), "");
 
     const returning = await browser.newPage();
     await returning.goto("https://chatgpt.com/");
