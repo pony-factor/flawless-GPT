@@ -3,6 +3,48 @@
   const context = globalThis.__ghrcExtensionContext;
   if (!context?.active()) return;
   const setting = "nativeModelPowerDefault";
+  const themeKeys = {
+    nativePowerDisplayText: "--ghrc-native-power-display-text",
+    nativePowerDisplayBorder: "--ghrc-native-power-display-border",
+    nativePowerPopoutText: "--ghrc-native-power-popout-text",
+    nativePowerPopoutBorder: "--ghrc-native-power-popout-border",
+  };
+  const theme = {};
+  let themedTrigger, themedMenu;
+  function styleTarget(node, key, names) {
+    if (!node) return;
+    for (const name of names) {
+      const value = theme[name];
+      const property = themeKeys[name];
+      if (typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value)) {
+        if (node.style.getPropertyValue(property) !== value) node.style.setProperty(property, value);
+      } else if (node.style.getPropertyValue(property)) {
+        node.style.removeProperty(property);
+      }
+    }
+    const enabled = names.some(name => node.style.getPropertyValue(themeKeys[name]));
+    node.toggleAttribute(key, enabled);
+  }
+  function clearTheme(node, key, names) {
+    if (!node) return;
+    node.removeAttribute(key);
+    for (const name of names) node.style.removeProperty(themeKeys[name]);
+  }
+  function applyTheme(current) {
+    const display = ["nativePowerDisplayText", "nativePowerDisplayBorder"];
+    const popout = ["nativePowerPopoutText", "nativePowerPopoutBorder"];
+    if (location.search || location.hash || (current && current.trigger !== themedTrigger)) {
+      clearTheme(themedTrigger, "data-ghrc-native-power-display-theme", display);
+      themedTrigger = current?.trigger;
+    }
+    if (current?.menu !== themedMenu) {
+      clearTheme(themedMenu, "data-ghrc-native-power-popout-theme", popout);
+      themedMenu = current?.menu;
+    }
+    styleTarget(themedTrigger, "data-ghrc-native-power-display-theme", display);
+    styleTarget(themedMenu, "data-ghrc-native-power-popout-theme", popout);
+  }
+
   const triggerQuery = 'button[aria-expanded="true"][aria-label="Select ChatGPT model"], button[aria-expanded="true"][aria-label="Select model"]';
   const powerQuery = '[aria-label="Power"], [role="slider"][aria-labelledby]';
   const activeMenus = '[role="menu"], [role="dialog"], [role="listbox"]';
@@ -64,7 +106,7 @@
     const [power] = powers;
     const surface = power.closest(activeMenus) || (menu.contains(power) ? menu : power.parentElement);
     const state = announced(power, surface);
-    return state ? { menu: surface, power, state } : null;
+    return state ? { trigger, menu: surface, power, state } : null;
   }
   let saved, marker, button, armed = false, tried = false, manual = false, running = false;
   let generation = 0;
@@ -133,6 +175,7 @@
     if (!context.active()) return;
     const current = picker();
     mark(current);
+    applyTheme(current);
     if (!current) return;
     if (button) {
       const text = same(saved, current.state) ? "Forget default power" : "Use this power by default";
@@ -151,8 +194,14 @@
     const current = picker();
     if (current?.menu.contains(event.target) && !button?.contains(event.target)) { manual = true; generation++; }
   }
-  const storage = (changes, area) => { if (area === "local" && changes[setting]) { saved = changes[setting].newValue; check(); } };
-  void chrome.storage.local.get({ [setting]: null }).then(value => { saved = value[setting]; check(); }).catch(() => {});
+  const storage = (changes, area) => {
+    if (area !== "local") return;
+    if (changes[setting]) saved = changes[setting].newValue;
+    for (const key of Object.keys(themeKeys)) if (changes[key]) theme[key] = changes[key].newValue;
+    check();
+  };
+  void chrome.storage.local.get({ [setting]: null, ...Object.fromEntries(Object.keys(themeKeys).map(key => [key, null])) })
+    .then(value => { saved = value[setting]; Object.assign(theme, value); check(); }).catch(() => {});
   chrome.storage.onChanged.addListener(storage);
   for (const event of ["pointerdown", "keydown"]) document.addEventListener(event, interact, true);
   document.addEventListener("focusin", check, true);
@@ -166,6 +215,8 @@
     chrome.storage.onChanged.removeListener(storage);
     for (const event of ["pointerdown", "keydown"]) document.removeEventListener(event, interact, true);
     mark(null);
+    clearTheme(themedTrigger, "data-ghrc-native-power-display-theme", ["nativePowerDisplayText", "nativePowerDisplayBorder"]);
+    clearTheme(themedMenu, "data-ghrc-native-power-popout-theme", ["nativePowerPopoutText", "nativePowerPopoutBorder"]);
   });
   check();
 })();
