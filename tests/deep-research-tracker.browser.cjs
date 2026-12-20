@@ -450,7 +450,7 @@ test('composer allowance returns when the homepage dashboard is hidden or remove
 
     await page.evaluate(() => document.documentElement.setAttribute('data-ghrc-hide-repository-dashboard', ''));
     await composer.waitFor();
-    assert.equal(await homepage.count(), 0);
+    await homepage.waitFor({ state: 'detached' });
 
     await page.evaluate(() => document.documentElement.removeAttribute('data-ghrc-hide-repository-dashboard'));
     await homepage.waitFor();
@@ -458,7 +458,7 @@ test('composer allowance returns when the homepage dashboard is hidden or remove
 
     await page.evaluate(() => document.getElementById('github-repositories-for-chatgpt').remove());
     await composer.waitFor();
-    assert.equal(await homepage.count(), 0);
+    await homepage.waitFor({ state: 'detached' });
     assert.equal(await page.locator('#prompt-textarea').innerText(), 'Draft');
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }

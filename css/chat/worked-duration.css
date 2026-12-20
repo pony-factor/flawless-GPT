@@ -5,6 +5,11 @@
   white-space: nowrap;
 }
 
+/* Give a nested label a box that includes both visible pseudo-elements. */
+:is(button, [role="button"], summary) [data-ghrc-worked-duration] {
+  display: inline-block;
+}
+
 /* A running timer may nest the native text in explicitly sized spans. */
 [data-ghrc-worked-duration] :where(span, time) {
   font-size: 0 !important;
