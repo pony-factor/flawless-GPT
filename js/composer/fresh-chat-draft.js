@@ -23,6 +23,7 @@
   let initialHome = false;
   let clearing = false;
   let lastAttempt;
+  let nextFocusAttempt = 0;
   let previousDraft;
   let knownRestore;
   let timer;
@@ -136,6 +137,7 @@
     freshTabClaimed = false;
     knownRestore = undefined;
     lastAttempt = undefined;
+    nextFocusAttempt = 0;
     if (timer !== undefined) clearInterval(timer);
     timer = undefined;
   }
@@ -195,10 +197,10 @@
       return;
     }
 
-    lastAttempt = { input, text };
     clearing = true;
     try {
       if (input instanceof HTMLTextAreaElement) {
+        lastAttempt = { input, text };
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, '');
         input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
         return;
@@ -209,6 +211,11 @@
       if (!selection || typeof document.execCommand !== 'function') return;
       const previous = document.activeElement;
       const savedSelection = selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+      // Mutation callbacks can fire more often than the startup poll.
+      // Retry transient focus failures at most on the existing poll cadence.
+      const now = performance.now();
+      if (now < nextFocusAttempt) return;
+      nextFocusAttempt = now + POLL_MS;
       input.focus({ preventScroll: true });
       try {
         if (document.activeElement !== input || read(input) !== text
@@ -217,6 +224,9 @@
         range.selectNodeContents(input);
         selection.removeAllRanges();
         selection.addRange(range);
+        // Focus can be unavailable during hydration. Only suppress repeat
+        // attempts after the native deletion has actually been requested.
+        lastAttempt = { input, text };
         document.execCommand('delete', false);
         // A silent host rejection must not leave the user's text selected.
         if (read(input) === text) {

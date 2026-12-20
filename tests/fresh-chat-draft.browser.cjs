@@ -247,3 +247,72 @@ test('only opted-in, browser-confirmed new tabs clear ordinary text, and can res
     await browser.close();
   }
 });
+
+test('a verified fresh tab retries when the editor cannot yet receive focus', async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE });
+  try {
+    const context = await browser.newContext();
+    await context.route('https://chatgpt.com/**', route => route.fulfill({
+      contentType: 'text/html',
+      body: '<form><div id="prompt-textarea" contenteditable="true"><p>Restored plain draft</p></div></form>',
+    }));
+    const page = await context.newPage();
+    await page.goto('https://chatgpt.com/');
+    await page.evaluate(() => {
+      window.__ghrcExtensionContext = { active: () => true, onStop() {} };
+      window.chrome = {
+        storage: { local: { get: async () => ({ blankNewBrowserTabs: true }) } },
+        runtime: { sendMessage: async () => ({ allowed: true }) },
+      };
+      const input = document.querySelector('#prompt-textarea');
+      input.focus = () => { document.documentElement.dataset.focusAttempted = 'true'; };
+    });
+    await page.addScriptTag({ path: path.join(__dirname, '../js/composer/fresh-chat-draft.js') });
+    await page.waitForSelector('html[data-focus-attempted]');
+    const input = page.locator('#prompt-textarea');
+    assert.equal(await input.textContent(), 'Restored plain draft');
+    await input.evaluate(node => { delete node.focus; });
+    const restore = page.getByRole('button', { name: 'Restore previous draft' });
+    await restore.waitFor({ timeout: 2000 });
+    assert.equal(await input.textContent(), '');
+    await restore.click();
+    assert.equal(await input.textContent(), 'Restored plain draft');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('typing after a failed startup focus attempt cancels the pending clear', async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE });
+  try {
+    const context = await browser.newContext();
+    await context.route('https://chatgpt.com/**', route => route.fulfill({
+      contentType: 'text/html',
+      body: '<form><div id="prompt-textarea" contenteditable="true"><p>Restored plain draft</p></div></form>',
+    }));
+    const page = await context.newPage();
+    await page.goto('https://chatgpt.com/');
+    await page.evaluate(() => {
+      window.__ghrcExtensionContext = { active: () => true, onStop() {} };
+      window.chrome = {
+        storage: { local: { get: async () => ({ blankNewBrowserTabs: true }) } },
+        runtime: { sendMessage: async () => ({ allowed: true }) },
+      };
+      document.querySelector('#prompt-textarea').focus = () => {
+        document.documentElement.dataset.focusAttempted = 'true';
+      };
+    });
+    await page.addScriptTag({ path: path.join(__dirname, '../js/composer/fresh-chat-draft.js') });
+    await page.waitForSelector('html[data-focus-attempted]');
+    const input = page.locator('#prompt-textarea');
+    await input.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' typed by the user');
+    await input.evaluate(node => { delete node.focus; });
+    await page.waitForTimeout(250);
+    assert.match(await input.textContent(), /typed by the user/);
+    assert.equal(await page.getByRole('button', { name: 'Restore previous draft' }).count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
