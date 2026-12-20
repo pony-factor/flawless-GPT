@@ -22,6 +22,7 @@ for (const [shell, frame, centeredGrid, pane = 'data-app-shell-main-content-layo
     await page.setContent(`
       <style>
         body { margin: 0 }
+        header { position: absolute }
         main { height: 800px; overflow: hidden }
         :is([data-app-shell-main-content-layout], [data-app-shell-thread-edge-divider],
             [class~="@container/app-shell-main-content"]) {
@@ -38,6 +39,7 @@ for (const [shell, frame, centeredGrid, pane = 'data-app-shell-main-content-layo
         .centered-grid { display: grid; height: 700px; grid-template-rows: 1fr auto 1fr }
         form { height: 52px; background: #303030; color: white }
       </style>
+      <header><button aria-label="Select ChatGPT model">Model</button></header>
       <main><div ${pane}><div ${frame}><div class="frame"><div role="presentation">
         <div class="group/home-composer-layout"><div class="${shell === 'thread divider' ? '' : 'sm:'}home-composer-centered${centeredGrid ? ' centered-grid' : ''}">
           ${centeredGrid ? '<div></div><div>' : ''}
@@ -78,6 +80,11 @@ for (const [shell, frame, centeredGrid, pane = 'data-app-shell-main-content-layo
     assert.equal(withControls.boundaryTop, 52, 'visible model controls retain their inset');
     assert.equal(withControls.top, 80);
     assert.equal(withControls.hit, true);
+    await page.evaluate(() => document.querySelector('form').append(document.querySelector('header button')));
+    const withInlineControls = await geometry();
+    assert.equal(withInlineControls.boundaryTop, 0, 'composer model controls do not need a toolbar inset');
+    assert.equal(withInlineControls.top, 28);
+    assert.equal(withInlineControls.hit, true);
     await page.evaluate(() => {
       document.documentElement.removeAttribute('data-ghrc-show-model-controls');
       document.documentElement.removeAttribute('data-ghrc-compact-header');
