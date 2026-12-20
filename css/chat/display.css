@@ -59,3 +59,26 @@ html:not([data-ghrc-disable-response-wrap]) [data-message-author-role="assistant
   overflow-wrap: anywhere !important;
   word-break: normal !important;
 }
+
+/* Keep the host's track geometry, focus, hit targets, and labels. */
+[data-ghrc-native-model-power] {
+  accent-color: var(--ghrc-accent, var(--ghrc-dashboard-accent-light, #0969da));
+  border-radius: 0.5rem;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ghrc-accent, #0969da) 28%, transparent);
+}
+
+[data-ghrc-native-model-power]:focus-visible,
+.ghrc-native-power-default:focus-visible {
+  outline: 2px solid var(--ghrc-accent, #0969da);
+  outline-offset: 2px;
+}
+
+.ghrc-native-power-default {
+  align-self: start;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 0.5rem;
+  background: transparent;
+  color: inherit;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
+}

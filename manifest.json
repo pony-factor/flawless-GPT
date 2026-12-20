@@ -121,6 +121,7 @@
         "js/composer/fresh-chat-draft.js",
         "js/composer/monthly-chat-projects.js",
         "js/composer/colors.js",
+        "js/chat/native-model-power.js",
         "js/chat/force-high-thinking.js",
         "js/composer/autofocus-composer.js",
         "js/composer/preserve-scroll-on-send.js",
