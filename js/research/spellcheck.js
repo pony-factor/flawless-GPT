@@ -28,7 +28,7 @@
     return scope?.querySelector('[app-mention-path="' + DEEP_RESEARCH + '"]');
   }
 
-  function readText(input) {
+  function readText(input, token) {
     if (!input) return "";
     if ("value" in input) return input.value;
     const read = node => {
@@ -38,16 +38,28 @@
       return [...node.childNodes].map(read).join("");
     };
     const children = [...input.children];
-    if (children.length && children.every(node => node.tagName === "P"))
-      return children.map(node => read(node)).join("\n");
+    if (children.length && children.every(node => node.tagName === "P")) {
+      const first = children[0];
+      const trailing = first.lastChild;
+      // Chromium can leave a caret-supporting break in the mention-only
+      // paragraph after insertText separates it from the corrected draft.
+      // The paragraph join already accounts for that structural line break.
+      const mentionOnly = children.length > 1 && trailing?.nodeName === "BR"
+        && token?.parentNode === first && [...first.childNodes].every(node =>
+          node === token || node === trailing || (node.nodeType === Node.TEXT_NODE && /^[ \t]*$/.test(node.nodeValue)));
+      return children.map((node, index) => index === 0 && mentionOnly
+        ? [...node.childNodes].filter(child => child !== trailing).map(read).join("")
+        : read(node)).join("\n");
+    }
     return input.innerText || input.textContent || "";
   }
 
   function draft(input) {
-    if (!input || !mention(input)) return null;
-    const raw = readText(input).replace(/\r\n/g, "\n");
+    const token = mention(input);
+    if (!input || !token) return null;
+    const raw = readText(input, token).replace(/\r\n/g, "\n");
     // An inline app mention contributes its display name to the editor text.
-    const inline = Boolean(input.contains(mention(input)));
+    const inline = Boolean(input.contains(token));
     return inline ? raw.replace(/^Deep research(?:[ \t]*\n|[ \t]+|$)/i, "") : raw;
   }
 
