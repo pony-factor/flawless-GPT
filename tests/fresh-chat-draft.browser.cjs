@@ -316,3 +316,77 @@ test('typing after a failed startup focus attempt cancels the pending clear', as
     await browser.close();
   }
 });
+
+test('only reversible ChatGPT-generated link decorations count as plain startup drafts', async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE });
+  try {
+    const context = await browser.newContext();
+    const link = '<span data-rich-text-generated-autolink="" text-link-href="https://example.com/path"'
+      + ' data-layout="inline" class="inline-url"><span class="label">https://example.com/path</span></span>';
+    const widget = '<span aria-hidden="true" class="ProseMirror-widget" contenteditable="false"'
+      + ' data-inline-url-icon="" data-layout="inline"></span>';
+    const draft = '<p><span data-prompt-literal-paste="">Paste:<br>' + link + widget + '</span></p>';
+    let markup;
+    await context.route('https://chatgpt.com/**', route => route.fulfill({
+      contentType: 'text/html',
+      body: '<form><div id="prompt-textarea" contenteditable="true" style="white-space:pre-wrap">' + markup + '</div></form>',
+    }));
+    for (const [name, html, eligible] of [
+      ['generated link and empty adjacent widget', draft, true],
+      ['generated link with nested inert icon decoration', draft.replace('data-layout="inline"></span>',
+        'data-layout="inline"><span class="icon"><svg aria-hidden="true" focusable="false" viewBox="0 0 12 12">'
+        + '<path d="M0 0h2v2" fill="currentColor"/></svg></span></span>'), true],
+      ['icon with custom attribution', draft.replace('data-layout="inline"></span>',
+        'data-layout="inline"><span class="icon" title="Explicit label"></span></span>'), false],
+      ['icon with an embedded link', draft.replace('data-layout="inline"></span>',
+        'data-layout="inline"><svg><a href="https://example.com/"> </a></svg></span>'), false],
+      ['icon with remote SVG content', draft.replace('data-layout="inline"></span>',
+        'data-layout="inline"><svg><use href="https://example.com/remote.svg#icon"/></svg></span>'), false],
+      ['literal paste without links', '<p><span data-prompt-literal-paste="">Plain pasted text</span></p>', true],
+      ['icon with external paint', draft.replace('data-layout="inline"></span>',
+        'data-layout="inline"><svg><path fill="url(https://example.com/paint.svg#paint)"/></svg></span>'), false],
+      ['named generated link', draft.replace('>https://example.com/path</span>', '>Display label</span>'), false],
+      ['manual link', draft.replace('data-rich-text-generated-autolink="" ', ''), false],
+      ['manual anchor', '<p><a href="https://example.com/path">https://example.com/path</a></p>', false],
+      ['relative destination', draft.replace('text-link-href="https://example.com/path"', 'text-link-href="/path"'), false],
+      ['invalid destination', draft.replace('text-link-href="https://example.com/path"', 'text-link-href="(:invalid"'), false],
+      ['different query', draft.replace('text-link-href="https://example.com/path"', 'text-link-href="https://example.com/path?q=different"'), false],
+      ['unknown link attribute', draft.replace('data-layout="inline" class="inline-url"', 'data-layout="inline" title="explicit" class="inline-url"'), false],
+      ['styled paragraph', draft.replace('<p>', '<p style="color:red">'), false],
+      ['formatting inside generated link', draft.replace('>https://example.com/path</span>', '><strong>https://example.com/path</strong></span>'), false],
+      ['labelled widget', draft.replace('data-layout="inline"></span>', 'data-layout="inline">Icon label</span>'), false],
+      ['unassociated widget', '<p>Ordinary pasted draft' + widget + '</p>', false],
+      ['literal wrapper with unknown metadata', draft.replace('data-prompt-literal-paste=""', 'data-prompt-literal-paste="" data-app-mention=""'), false],
+      ['attachment', draft + '<p><span data-filename="attachment.pdf">attachment.pdf</span></p>', false],
+    ]) {
+      markup = html;
+      const page = await context.newPage();
+      await page.goto('https://chatgpt.com/');
+      const input = page.locator('#prompt-textarea');
+      const before = await input.innerText();
+      const beforeHTML = await input.innerHTML();
+      await page.evaluate(() => {
+        window.__ghrcExtensionContext = { active: () => true, onStop() {} };
+        window.chrome = {
+          storage: { local: { get: async () => ({ blankNewBrowserTabs: true }) } },
+          runtime: { sendMessage: async () => ({ allowed: true }) },
+        };
+      });
+      await page.addScriptTag({ path: path.join(__dirname, '../js/composer/fresh-chat-draft.js') });
+      const restore = page.getByRole('button', { name: 'Restore previous draft' });
+      if (eligible) {
+        await restore.waitFor({ timeout: 1200 });
+        assert.equal(await input.textContent(), '', name);
+        await restore.click();
+        assert.equal(await input.innerText(), before, name);
+      } else {
+        await page.waitForTimeout(160);
+        assert.equal(await input.innerHTML(), beforeHTML, name);
+        assert.equal(await restore.count(), 0, name);
+      }
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
