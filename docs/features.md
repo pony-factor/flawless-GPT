@@ -56,10 +56,7 @@ The extension:
 - queues follow-up messages locally while ChatGPT is responding, keeps them editable and reorderable, and sends them FIFO only after the active response fully completes;
 - adds columns for any other GitHub accounts the connected tokens can access;
 - pins important repositories at the top of their user or organization column;
-- searches across every loaded repository, with an optional **+ Custom repo** button
-  to add or remove specific `owner/repository` search overrides even when the
-  normal index misses them (GitHub access is verified before saving; overrides
-  are stored locally and do not affect dashboard account rankings); and
+- searches across every loaded repository, with an optional **+** button to add an `owner/repository` or a GitHub organization login. Organization overrides include every repository visible to the configured GitHub credentials, or public repositories without a connection. Use **Refresh** to update an organization's saved list, or **Remove** to clear that override without changing account columns or individually added repositories; and
 - combines recent repository activity with locally tracked opening frequency to
   personalize the order.
 
@@ -69,7 +66,7 @@ The dashboard appears on the ChatGPT new-chat page. Configure public GitHub acco
 
 | Feature | How to use it |
 | --- | --- |
-| Repository search | Press Alt+R by default, or set your own shortcut. Search the loaded repository index; optionally enable custom repository search for explicit owner/repository entries. |
+| Repository search | Press Alt+R by default, or set your own shortcut. Search the loaded repository index; optionally enable custom repository search to add a repository or an organization to the index. |
 | Repository pins | Use Pin on a repository, then reorder or remove pins in settings. |
 | Pinned issues & PRs | Add a GitHub issue or pull request URL under Dashboard → Pinned issues & PRs, use its GitHub title or supply a custom label, and reorder it. Up to 24 unique links are supported across both types. These are local shortcuts, not changes to GitHub issues or pull requests. |
 | Highlights | Add an HTTP(S) webpage under Dashboard → Highlights. Edit its display title, refresh its preview, reorder it, or remove it. Preview cards use fetched metadata and available artwork, falling back when a site cannot supply a preview. |

@@ -436,3 +436,94 @@ test("manual search override reports inaccessible repositories without saving th
   assert.match(response.error, /not found or inaccessible/i);
   assert.equal(worker.local.customRepositorySearchOverrides, undefined);
 });
+
+const dashboardSender = { url: "https://chatgpt.com/", frameId: 0, tab: { id: 42 } };
+
+function makeOrganizationRepository(index, login = "example-org", isPrivate = false) {
+  const repository = makeRepository(index);
+  return {
+    ...repository,
+    private: isPrivate,
+    full_name: `${login}/${repository.name}`,
+    html_url: `https://github.com/${login}/${repository.name}`,
+    owner: { login, avatar_url: "", type: "Organization" },
+  };
+}
+
+test("organization override indexes every page and unions private access across existing credentials", async () => {
+  const requests = [];
+  const worker = createWorker({
+    loadTokens: async () => [{ token: "a" }, { token: "b" }, { token: "b" }],
+    fetchImpl: async (value, { headers }) => {
+      const url = new URL(value);
+      assert.equal(url.origin, "https://api.github.com");
+      assert.equal(url.pathname, "/orgs/example-org/repos");
+      assert.equal(url.searchParams.get("type"), "all");
+      assert.equal(url.searchParams.get("per_page"), "100");
+      const page = Number(url.searchParams.get("page"));
+      requests.push([headers.Authorization, page]);
+      if (headers.Authorization === "Bearer a") {
+        return jsonResponse(page === 1
+          ? Array.from({ length: 100 }, (_, index) => makeOrganizationRepository(index))
+          : [makeOrganizationRepository(100, "example-org", true)]);
+      }
+      return jsonResponse([
+        makeOrganizationRepository(0, "Example-Org"),
+        makeOrganizationRepository(101, "example-org", true),
+        makeOrganizationRepository(102, "other-owner"),
+      ]);
+    },
+  });
+  const result = await worker.send({ type: "lookup-custom-search-organization", login: "example-org" }, dashboardSender);
+  assert.equal(result.ok, true);
+  assert.equal(result.organization.repositories.length, 102);
+  assert.equal(result.organization.repositories.filter(repo => repo.isPrivate).length, 2);
+  assert.equal(result.organization.publicOnly, false);
+  assert.equal(result.organization.unavailableTokens, 0);
+  assert.deepEqual(requests, [["Bearer a", 1], ["Bearer a", 2], ["Bearer b", 1]]);
+  assert.equal(worker.local.customRepositorySearchOrganizations, undefined);
+});
+
+test("organization override uses public fallback without sending credentials and accepts an empty org", async () => {
+  const worker = createWorker({
+    loadTokens: async () => [{ token: "expired" }],
+    fetchImpl: async (value, { headers }) => {
+      const url = new URL(value);
+      if (headers.Authorization) {
+        return { ok: false, status: 401, json: async () => ({ message: "Expired" }) };
+      }
+      assert.equal(url.searchParams.get("type"), "public");
+      return jsonResponse([]);
+    },
+  });
+  const result = await worker.send({ type: "lookup-custom-search-organization", login: "empty-org" }, dashboardSender);
+  assert.equal(result.ok, true);
+  assert.equal(result.organization.login, "empty-org");
+  assert.equal(result.organization.repositories.length, 0);
+  assert.equal(result.organization.publicOnly, true);
+  assert.equal(result.organization.unavailableTokens, 1);
+});
+
+test("organization override rejects invalid senders, path injection, and an interrupted listing", async () => {
+  let requests = 0;
+  const worker = createWorker({
+    loadTokens: async () => [],
+    fetchImpl: async (value) => {
+      requests += 1;
+      const page = new URL(value).searchParams.get("page");
+      return page === "1"
+        ? jsonResponse(Array.from({ length: 100 }, (_, index) => makeOrganizationRepository(index)))
+        : { ok: false, status: 403, json: async () => ({ message: "Rate limit" }) };
+    },
+  });
+  const message = { type: "lookup-custom-search-organization", login: "example-org" };
+  for (const sender of [{}, { ...dashboardSender, frameId: 1 }, { ...dashboardSender, url: "https://chatgpt.com.example.test/" }]) {
+    assert.equal((await worker.send(message, sender)).ok, false);
+  }
+  assert.equal((await worker.send({ ...message, login: "example-org/repos" }, dashboardSender)).ok, false);
+  assert.equal(requests, 0);
+  const interrupted = await worker.send(message, dashboardSender);
+  assert.equal(interrupted.ok, false);
+  assert.match(interrupted.error, /No changes were saved/);
+  assert.equal(requests, 2);
+});
