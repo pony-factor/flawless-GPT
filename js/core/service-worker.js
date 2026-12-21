@@ -32,6 +32,68 @@ async function lookupCustomSearchRepository(fullName) {
       : "Repository not found or inaccessible with the configured GitHub account.",
   );
 }
+async function lookupCustomSearchOrganization(login) {
+  const organization = typeof login === "string" ? login.trim() : "";
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(organization)) {
+    throw new Error("Enter a GitHub organization login.");
+  }
+
+  const key = organization.toLowerCase();
+  const endpoint = `https://api.github.com/orgs/${encodeURIComponent(organization)}/repos`;
+  const tokens = await TokenVault.loadTokens({ refresh: true });
+  const repositories = new Map();
+  let authenticated = false;
+  let visibleOrganization = false;
+  let lastError;
+  let unavailableTokens = 0;
+  for (const token of [...new Set(tokens.map((entry) => entry.token).filter(Boolean)), ""]) {
+    if (!token && authenticated) break;
+    const rows = [];
+    let page = 1;
+    try {
+      for (;; page += 1) {
+        const url = new URL(endpoint);
+        url.searchParams.set("type", token ? "all" : "public");
+        url.searchParams.set("sort", "full_name");
+        url.searchParams.set("direction", "asc");
+        url.searchParams.set("per_page", String(REPOSITORIES_PER_PAGE));
+        url.searchParams.set("page", String(page));
+        const batch = await fetchGitHub(url.toString(), token);
+        if (!Array.isArray(batch)) throw new Error("GitHub returned an invalid repository list.");
+        rows.push(...batch);
+        if (batch.length < REPOSITORIES_PER_PAGE) break;
+      }
+    } catch (error) {
+      // Do not replace a previously complete override with an incomplete list.
+      if (page > 1) {
+        throw new Error("GitHub could not finish listing this organization. No changes were saved.");
+      }
+      if (token) unavailableTokens += 1;
+      lastError = error;
+      continue;
+    }
+
+    visibleOrganization = true;
+    if (token) authenticated = true;
+    for (const row of rows) {
+      if (row?.owner?.type !== "Organization" || typeof row.owner.login !== "string"
+        || row.owner.login.toLowerCase() !== key || typeof row.name !== "string"
+        || !/^[a-z0-9._-]{1,100}$/i.test(row.name) || (!token && row.private)
+        || typeof row.full_name !== "string" || row.full_name.toLowerCase() !== `${key}/${row.name.toLowerCase()}`) continue;
+      const repository = normalizeRepository(row, new Map());
+      repository.url = `https://github.com/${encodeURIComponent(row.owner.login)}/${encodeURIComponent(row.name)}`;
+      repositories.set(repository.fullName.toLowerCase(), repository);
+    }
+  }
+  if (!visibleOrganization) {
+    throw new Error(lastError?.message?.includes("rate-limited")
+      ? "GitHub temporarily refused the organization lookup. Try again later."
+      : "Organization not found or inaccessible. Use owner/repository to add a single repository.");
+  }
+  return { login: repositories.values().next().value?.owner.login || organization,
+    repositories: [...repositories.values()], publicOnly: !authenticated, unavailableTokens };
+}
+
 const ownerProfileCache = new Map();
 const repositoryRefreshRequests = new Map();
 let repositoryLoadRequest = null;
@@ -604,6 +666,19 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "lookup-custom-search-repository") {
     lookupCustomSearchRepository(message.fullName)
       .then((repository) => sendResponse({ ok: true, repository }))
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
+  if (message?.type === "lookup-custom-search-organization") {
+    let source;
+    try { source = new URL(_sender?.url); } catch { /* Invalid sender. */ }
+    if (source?.origin !== "https://chatgpt.com" || _sender?.frameId !== 0) {
+      sendResponse({ ok: false, error: "Organization lookup must originate from the ChatGPT dashboard." });
+      return false;
+    }
+    lookupCustomSearchOrganization(message.login)
+      .then((organization) => sendResponse({ ok: true, organization }))
       .catch((error) => sendResponse({ ok: false, error: error.message }));
     return true;
   }
