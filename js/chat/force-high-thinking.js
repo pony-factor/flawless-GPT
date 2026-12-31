@@ -76,7 +76,8 @@
   const effortControl = () => controls().find(node => !modelLabel(node) && /thinking|reasoning|effort/i.test(label(node)) && level(node))
     || modelControl();
   const queue = () => globalThis.__ghrcMessageQueue;
-  const composer = () => queue()?.findComposerInput?.() || [...document.querySelectorAll('#prompt-textarea, [data-composer-markdown][contenteditable="true"]')].filter(visible).at(-1);
+  const isDotPage = () => /^\/dots(?:\/|$)/i.test(location.pathname);
+  const composer = () => isDotPage() ? null : queue()?.findComposerInput?.() || [...document.querySelectorAll('#prompt-textarea, [data-composer-markdown][contenteditable="true"]')].filter(visible).at(-1);
   const form = input => input?.closest("form, [data-type='unified-composer']");
   const nativeSend = input => queue()?.findNativeSend?.(input) || [...(form(input)?.querySelectorAll('button[data-testid="send-button"], button[data-testid="composer-submit-button"], button#composer-submit-button, button[aria-label^="Send" i], button[type="submit"]') || [])]
     .find(node => visible(node) && !node.id.startsWith("ghrc-") && !/stop|voice|search|steer/i.test(label(node)));
@@ -95,7 +96,7 @@
   let latestKnown = null, lastAttempt = 0, cached = null;
   let extraAvailable = false, warmControl = null, warmRoute = "", mountScheduled = false;
   let status = "", draftRevision = 0;
-  const on = () => force || extraButton || restoreRequired;
+  const on = () => !isDotPage() && (force || extraButton || restoreRequired);
   const mismatch = () => knownMismatch(modelValue(modelControl()), latestKnown, level(effortControl()), preferred);
   const levelTitle = () => preferred === HIGH ? "High" : "Standard";
   function readCache(value) {
@@ -401,7 +402,7 @@
   }
 
   function deferEnter(event, input) {
-    if (!active && (!on() || !mismatch())) return false;
+    if (isDotPage() || (!active && (!on() || !mismatch()))) return false;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (!active || active.kind === "warm") void context.run(() => manualHigh(input));
@@ -420,7 +421,7 @@
   function captureSubmit(event) {
     if (internalClick || (!active && (!on() || !mismatch()))) return;
     const input = composer();
-    if (event.target !== form(input)) return;
+    if (!input || event.target !== form(input)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.isTrusted && (!active || active.kind === "warm")) void context.run(() => manualHigh(input));

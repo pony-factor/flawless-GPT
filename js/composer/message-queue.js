@@ -332,7 +332,12 @@
     return String(pathname || "").match(/\/c\/([^/?#]+)(?:[/?#]|$)/i)?.[1] || "";
   }
 
+  function isDotPage(pathname = location.pathname) {
+    return /^\/dots(?:\/|$)/i.test(pathname);
+  }
+
   function conversationKey(pathname = location.pathname) {
+    if (isDotPage(pathname)) return "";
     const conversationId = conversationIdFromPath(pathname);
     // ChatGPT may paint a local conversation URL before assigning its server ID.
     return conversationId && !/^local-chatgpt(?::|%3a)/i.test(conversationId)
@@ -483,6 +488,7 @@
   }
 
   function findComposerInput() {
+    if (isDotPage()) return null;
     // Inline edits reuse ChatGPT's composer markup and can appear earlier in
     // the conversation DOM. The persistent bottom composer is the last visible
     // markdown editor; keeping queue hooks scoped to it prevents edit submits
@@ -1341,7 +1347,7 @@
 
   function renderQueue() {
     let panel = document.getElementById(PANEL_ID);
-    if (!queue.length) {
+    if (isDotPage() || !queue.length) {
       panel?.remove();
       queueResizeObserver?.disconnect();
       return;
@@ -1571,7 +1577,7 @@
   }
 
   async function enqueueText(text, attachments = [], mentions = []) {
-    if (!context.active()) return false;
+    if (!context.active() || isDotPage()) return false;
     if (!stateLoaded || routeSyncRunning || conversationKey() !== activeKey) return false;
     text = normalizedText(text);
     if (!text.trim() && !attachments.length) return false;
@@ -2275,7 +2281,7 @@
   }
 
   function handleComposerKeydown(event) {
-    if (!context.active()) return;
+    if (!context.active() || isDotPage()) return;
     const composer = event.target?.closest?.('#prompt-textarea, [data-composer-markdown][contenteditable="true"]');
     if (!composer || composer !== findComposerInput()) return;
 

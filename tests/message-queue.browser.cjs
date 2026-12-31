@@ -146,11 +146,45 @@ async function fixture({ active = false, voice = false, editable = true, stored 
     await page.addScriptTag({ content: fs.readFileSync(path.join(__dirname, '../js/composer/preserve-scroll-on-send.js'), 'utf8') });
   }
   await page.addScriptTag({ content: source });
-  if (!delayQueueStorage && queueButton) await page.locator('#ghrc-message-queue-button').waitFor();
+  if (!delayQueueStorage && queueButton && !route.startsWith('/dots/')) await page.locator('#ghrc-message-queue-button').waitFor();
   else if (!delayQueueStorage) await page.waitForFunction(() => window.storageListeners.length > 0);
   page.errors = errors;
   return page;
 }
+
+test('Dot uses native Enter and Send, including after in-page navigation', async () => {
+  const page = await fixture({ route: '/dots/test' });
+  try {
+    const editor = page.getByRole('textbox');
+    const send = page.locator('#composer-submit-button');
+    const queueButton = page.locator('#ghrc-message-queue-button');
+    await page.evaluate(() => {
+      document.querySelector('[role=textbox]').addEventListener('keydown', event => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          document.querySelector('#composer-submit-button').click();
+        }
+      });
+    });
+    await editor.fill('Native Enter');
+    await editor.press('Enter');
+    assert.deepEqual(await page.evaluate(() => sent), ['Native Enter']);
+    assert.equal(await queueButton.count(), 0);
+    await page.evaluate(() => {
+      finish();
+      history.pushState({}, '', '/c/test');
+    });
+    await queueButton.waitFor();
+    await page.evaluate(() => history.pushState({}, '', '/dots/test'));
+    await editor.fill('Native click');
+    await queueButton.waitFor({ state: 'detached' });
+    await send.click();
+    assert.deepEqual(await page.evaluate(() => sent), ['Native Enter', 'Native click']);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+});
 
 test('PR request sends from an empty composer in a saved chat', async () => {
   const p = await fixture();
