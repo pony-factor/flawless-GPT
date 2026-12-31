@@ -180,6 +180,7 @@ test("cached dashboard controls and highlights mount before the host page finish
     await control.evaluate(() => chrome.storage.local.set({
       showWootenLinkSearch: true, compactNewChatHeader: true, show2048Launcher: true,
       highlightedPages: [{ id: "saved", url: "https://example.com/", title: "Saved highlight" }],
+      websiteShortcuts: [{ url: "https://example.com/a", label: "Example", icon: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR34AAAAASUVORK5CYII=" }],
     }));
     const page = await context.newPage();
     await page.route("https://wooten.link/search-index.json", route => route.fulfill({
@@ -193,11 +194,26 @@ test("cached dashboard controls and highlights mount before the host page finish
     await page.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "domcontentloaded" });
     const widget = page.locator("#github-repositories-for-chatgpt");
     await widget.getByText("Loading repositories…").waitFor({ state: "attached" });
+    const shortcuts = widget.getByRole("navigation", { name: "Website shortcuts" });
+    await shortcuts.getByRole("link", { name: "Example" }).waitFor({ state: "attached" });
+    assert.equal(await shortcuts.getByRole("link", { name: "Example" }).getAttribute("href"), "https://example.com/a");
+    assert.equal(await shortcuts.evaluate(node => node.parentElement.firstElementChild === node), true);
     await page.waitForFunction(() => startupFrames.some(frame => frame.top !== undefined));
     const waitingFrames = await page.evaluate(() => startupFrames);
     assert.ok(waitingFrames.every(frame => !frame.headerVisible && !frame.canvasVisible), JSON.stringify(waitingFrames));
     await control.evaluate(() => chrome.storage.local.set({ fixtureRepositoriesReleased: true }));
     await widget.locator(".ghrc-repository").waitFor({ state: "visible" });
+    await shortcuts.waitFor({ state: "visible" });
+    assert.equal(await shortcuts.evaluate(node => node.parentElement.firstElementChild === node), true);
+    await control.evaluate(() => chrome.storage.local.set({ websiteShortcuts: [
+      { url: "https://example.org/path", label: "Updated" },
+      { url: "https://example.com/a", label: "Example", icon: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR34AAAAASUVORK5CYII=" },
+    ] }));
+    await shortcuts.getByRole("link", { name: "Updated" }).waitFor();
+    assert.deepEqual(await shortcuts.getByRole("link").allTextContents(), ["UUpdated", "EExample"]);
+    assert.equal(await shortcuts.getByRole("link", { name: "Example" }).locator("img").getAttribute("src").then(src => src.startsWith("data:image/png;")), true);
+    await control.evaluate(() => chrome.storage.local.set({ websiteShortcuts: [] }));
+    await shortcuts.waitFor({ state: "detached" });
     await page.waitForFunction(() => document.querySelector(".ghrc-youtube-search") && document.querySelector("#ghrc-highlighted-pages"), undefined, { timeout: 2000 });
     const state = await page.evaluate(() => ({
       ready: document.readyState,

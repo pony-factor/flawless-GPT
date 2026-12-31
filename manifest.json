@@ -144,7 +144,9 @@
         "js/dashboard/owner-grid.js",
         "js/dashboard/repository-search-shortcut.js",
         "js/dashboard/colors.js",
-        "js/dashboard/content.js"
+        "js/dashboard/content.js",
+        "js/dashboard/website-shortcuts-model.js",
+        "js/dashboard/website-shortcuts.js"
       ],
       "run_at": "document_start"
     },
