@@ -525,8 +525,18 @@
       button.setAttribute('data-ghrc-dot-copy', '');
       button.setAttribute('aria-label', 'Copy as Markdown');
       button.title = 'Copy as Markdown';
-      button.textContent = 'MD';
-      button.style.fontSize = '11px';
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.setAttribute('width', '16');
+      icon.setAttribute('height', '16');
+      icon.setAttribute('viewBox', '0 0 16 16');
+      icon.setAttribute('fill', 'none');
+      icon.setAttribute('stroke', 'currentColor');
+      icon.setAttribute('stroke-width', '1.5');
+      const outline = document.createElementNS(icon.namespaceURI, 'path');
+      outline.setAttribute('d', 'M5 3H4a1.5 1.5 0 0 0-1.5 1.5V13A1.5 1.5 0 0 0 4 14.5h8a1.5 1.5 0 0 0 1.5-1.5V4.5A1.5 1.5 0 0 0 12 3h-1M5 1.5h6v3H5z');
+      icon.append(outline);
+      button.append(icon);
       button.addEventListener('click', async event => {
         event.stopPropagation();
         const content = row.querySelector('.message-text');
@@ -541,7 +551,7 @@
         }
         clearTimeout(button.resetTimer);
         button.resetTimer = setTimeout(() => {
-          button.textContent = 'MD';
+          button.replaceChildren(icon);
           button.title = 'Copy as Markdown';
         }, 1600);
       });
