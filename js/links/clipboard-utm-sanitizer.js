@@ -467,7 +467,7 @@
     const isNode = value && typeof value.cloneNode === "function";
     if (!isNode && !htmlFragment && !/^\s*(?:<!doctype html[^>]*>\s*)?<html[\s>]/i.test(value)) return value;
     const root = isNode ? value.cloneNode(true) : new DOMParser().parseFromString(value, "text/html").body;
-    root.querySelectorAll('button, script, style, [aria-hidden="true"]').forEach(node => node.remove());
+    root.querySelectorAll('button, script, style, [aria-hidden="true"], .ghrc-link-actions').forEach(node => node.remove());
     for (const item of root.querySelectorAll('li[data-checked]')) {
       if (item.querySelector('input[type="checkbox"]')) continue;
       const input = root.ownerDocument.createElement("input");
@@ -501,6 +501,63 @@
       replacement: (_, node) => node.getAttribute("href"),
     });
     return converter.turndown(root);
+  }
+  const dotButton = '[data-ghrc-dot-copy]';
+  const dotResponse = 'article.message-row:not(.self)';
+  const onDot = () => /^\/dots(?:\/|$)/.test(location.pathname);
+
+  function syncDotButtons() {
+    if (!onDot()) {
+      document.querySelectorAll(dotButton).forEach(button => button.remove());
+      return;
+    }
+    for (const actions of document.querySelectorAll('.message-inline-actions')) {
+      const row = actions.closest(dotResponse);
+      const existing = actions.querySelector(dotButton);
+      if (!row?.querySelector('.message-text')) {
+        existing?.remove();
+        continue;
+      }
+      if (existing) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'button ghost icon-button message-action-button';
+      button.setAttribute('data-ghrc-dot-copy', '');
+      button.setAttribute('aria-label', 'Copy as Markdown');
+      button.title = 'Copy as Markdown';
+      button.textContent = 'MD';
+      button.style.fontSize = '11px';
+      button.addEventListener('click', async event => {
+        event.stopPropagation();
+        const content = row.querySelector('.message-text');
+        if (!onDot() || !content) return;
+        try {
+          await clipboard.writeText(writingMarkdown(content, true));
+          button.textContent = '✓';
+          button.title = 'Copied';
+        } catch {
+          button.textContent = '!';
+          button.title = 'Copy failed';
+        }
+        clearTimeout(button.resetTimer);
+        button.resetTimer = setTimeout(() => {
+          button.textContent = 'MD';
+          button.title = 'Copy as Markdown';
+        }, 1600);
+      });
+      actions.append(button);
+    }
+  }
+
+  if (typeof MutationObserver !== 'undefined') {
+    const observer = new MutationObserver(syncDotButtons);
+    function updateDotRoute() {
+      observer.disconnect();
+      if (onDot()) observer.observe(document, { childList: true, subtree: true });
+      syncDotButtons();
+    }
+    window.addEventListener('ghrc:route-change', updateDotRoute);
+    updateDotRoute();
   }
   let responseCopy = null;
   let commandCopy = null;
