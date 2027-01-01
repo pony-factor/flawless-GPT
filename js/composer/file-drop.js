@@ -13,6 +13,10 @@
   let confirmationTimer = null;
   let confirmationToken = 0;
 
+  function isDotPage() {
+    return /^\/dots(?:\/|$)/i.test(location.pathname);
+  }
+
   function composerInput() {
     const fromQueue = globalThis.__ghrcMessageQueue?.findComposerInput?.();
     if (fromQueue?.isConnected) return fromQueue;
@@ -63,7 +67,8 @@
     const token = ++confirmationToken;
     const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
     function check() {
-      if (token !== confirmationToken || !context.active() || !composer.isConnected) return;
+      if (token !== confirmationToken || !context.active() || !composer.isConnected
+          || isDotPage()) return;
       if (attachmentCount(composer) >= previousCount + fileCount) {
         confirmationTimer = null;
         return;
@@ -87,6 +92,13 @@
       || transfer.files?.length > 0);
   }
 
+  function leaveViewport(target, transfer) {
+    target.dispatchEvent(new DragEvent("dragleave", {
+      bubbles: true, cancelable: true, dataTransfer: transfer,
+      clientX: 0, clientY: 0, relatedTarget: null,
+    }));
+  }
+
   function finishNativeFileDrop(event) {
     // Flawless consumes the real file drop after handing the files to ChatGPT's
     // input. ChatGPT saw the initial drag, but its own drop listeners never see
@@ -103,10 +115,7 @@
       // an exit outside the viewport. An empty drop/dragend alone is ignored by
       // those handlers. A leave carries no upload request, so keep the real
       // transfer here without risking a duplicate attachment.
-      target.dispatchEvent(new DragEvent("dragleave", {
-        bubbles: true, cancelable: true, dataTransfer: event.dataTransfer,
-        clientX: 0, clientY: 0, relatedTarget: null,
-      }));
+      leaveViewport(target, event.dataTransfer);
       const transfer = new DataTransfer();
       target.dispatchEvent(new DragEvent("drop", {
         bubbles: true, cancelable: true, dataTransfer: transfer,
@@ -177,7 +186,7 @@
   }
 
   function onDragEnter(event) {
-    if (!context.active() || !isFileDrag(event) || !composerInput()) return;
+    if (!context.active() || !isFileDrag(event) || (!isDotPage() && !composerInput())) return;
     // Keep the native drag lifecycle intact in case the upload input vanishes
     // before drop. The overlay is visual only until we can commit the handoff.
     depth++;
@@ -186,11 +195,13 @@
 
   function onDragOver(event) {
     if (!context.active() || !isFileDrag(event)) return;
-    const composer = composerInput();
-    if (!composer) return;
-    // Allow the page's native drag handlers to prepare their own fallback.
-    if (uploadInput(composer)) event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    if (!isDotPage()) {
+      const composer = composerInput();
+      if (!composer) return;
+      // Allow the page's native drag handlers to prepare their own fallback.
+      if (uploadInput(composer)) event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    }
     if (!depth) depth = 1; // A drag can enter before the content script mounts.
     if (!overlay || overlay.hidden) showDragCard();
   }
@@ -203,13 +214,25 @@
 
   function onDrop(event) {
     if (!context.active() || !isFileDrag(event)) return;
-    const composer = composerInput();
-    if (!composer) { reset(); return; }
+    reset();
+    if (isDotPage()) {
+      // Let Dot register the original drop before clearing its drag UI.
+      const path = event.composedPath();
+      const transfer = event.dataTransfer;
+      const route = location.pathname;
+      setTimeout(() => {
+        if (!context.active() || depth || location.pathname !== route) return;
+        const target = path.find(node => node instanceof Element && node.isConnected) || document.body;
+        if (target) leaveViewport(target, transfer);
+      }, 0);
+      return;
+    }
 
+    const composer = composerInput();
+    if (!composer) return;
     const files = [...(event.dataTransfer?.files || [])];
     const previousCount = attachmentCount(composer);
     const input = uploadInput(composer);
-    reset();
     cancelConfirmation();
     if (!files.length) {
       event.preventDefault();
@@ -247,7 +270,7 @@
   function preventUnhandledFileDrop(event) {
     // Runs after ChatGPT's target handlers, preserving native attachment
     // processing while preventing browser file:// navigation/text insertion.
-    if (context.active() && isFileDrag(event) && composerInput()) event.preventDefault();
+    if (context.active() && !isDotPage() && isFileDrag(event) && composerInput()) event.preventDefault();
   }
 
   function onEscape(event) {

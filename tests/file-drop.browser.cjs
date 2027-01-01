@@ -17,13 +17,14 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function fixture({ input = true, multiple = true, acknowledge = true } = {}) {
+async function fixture({ input = true, multiple = true, acknowledge = true, route = "/c/fixture" } = {}) {
   const page = await browser.newPage();
-  await page.setContent(
+  await page.route("https://drop.test/**", request => request.fulfill({ contentType: "text/html", body:
     '<form id="composer"><textarea id="prompt-textarea">Existing draft</textarea>' +
     (input ? '<input type="file" aria-label="Attach files" ' + (multiple ? "multiple" : "") + '>' : "") +
     '</form><p id="browser-default"></p>'
-  );
+  }));
+  await page.goto(`https://drop.test${route}`);
   await page.evaluate(({ acknowledge }) => {
     window.uploaded = [];
     window.nativeDropEvents = [];
@@ -373,5 +374,101 @@ test("escape and extension shutdown remove the overlay and listeners", async () 
     assert.equal(await page.locator("#ghrc-file-drop-overlay").count(), 0);
     const result = await drag(page, "drop");
     assert.equal(result.prevented, false);
+  } finally { await page.close(); }
+});
+
+test("Dot receives the original file drop and owns transfer confirmation and popup closure", async () => {
+  const page = await fixture({ route: "/dots/fixture" });
+  try {
+    await page.evaluate(() => {
+      const popup = document.createElement("div");
+      popup.id = "incoming-attachment";
+      popup.textContent = "Incoming attachment";
+      popup.hidden = true;
+      document.body.append(popup);
+      const records = document.createElement("div");
+      records.id = "dot-transfers";
+      document.body.append(records);
+      window.dotAttempts = [];
+      window.dotDragging = false;
+      document.addEventListener("dragenter", () => { window.dotDragging = true; });
+      document.addEventListener("dragleave", event => {
+        if (event.dataTransfer.types.includes("Files") && !event.relatedTarget) {
+          window.dotDragging = false;
+        }
+      });
+      document.addEventListener("dragenter", event => {
+        if (event.dataTransfer.types.includes("Files")) popup.hidden = false;
+      });
+      document.addEventListener("drop", event => {
+        const files = [...event.dataTransfer.files];
+        if (!files.length) return;
+        event.preventDefault();
+        window.dotAttempts.push(files.map(file => file.name));
+        popup.hidden = false;
+        const attempt = window.dotAttempts.length;
+        window.finishDotTransfer = success => {
+          if (attempt !== window.dotAttempts.length) return;
+          if (!success) { popup.textContent = "Retry transfer"; return; }
+          for (const file of files) {
+            const row = document.createElement("div");
+            row.textContent = file.name;
+            records.append(row);
+          }
+          popup.hidden = true;
+        };
+      });
+    });
+    await drag(page, "dragenter");
+    assert.equal(await page.locator("#incoming-attachment").isVisible(), true);
+    assert.equal(await page.locator("#ghrc-file-drop-overlay").isVisible(), true);
+    await drag(page, "drop");
+    assert.equal(await page.locator("#ghrc-file-drop-overlay").isVisible(), false);
+    await page.waitForFunction(() => !window.dotDragging, null, { timeout: 1000 });
+    assert.deepEqual(await page.evaluate(() => window.uploaded), []);
+    assert.deepEqual(await page.evaluate(() => window.dotAttempts), [["notes.txt"]]);
+    assert.equal(await page.locator("#dot-transfers").textContent(), "");
+    assert.equal(await page.locator("#incoming-attachment").isVisible(), true);
+    await page.evaluate(() => window.finishDotTransfer(false));
+    assert.equal(await page.locator("#incoming-attachment").textContent(), "Retry transfer");
+    assert.equal(await page.locator("#dot-transfers").textContent(), "");
+    assert.deepEqual(await page.evaluate(() => window.dotAttempts), [["notes.txt"]]);
+    await drag(page, "drop");
+    await page.evaluate(() => window.finishDotTransfer(true));
+    assert.deepEqual(await page.evaluate(() => window.dotAttempts), [["notes.txt"], ["notes.txt"]]);
+    assert.equal(await page.locator("#dot-transfers").textContent(), "notes.txt");
+    assert.equal(await page.locator("#incoming-attachment").isVisible(), false);
+    assert.deepEqual(await page.evaluate(() => window.uploaded), []);
+  } finally { await page.close(); }
+});
+
+test("navigation from a normal chat to Dot cancels Flawless confirmation and back restores file drop", async () => {
+  const page = await fixture({ acknowledge: false });
+  try {
+    await drag(page, "drop", ["regular.txt"]);
+    await page.evaluate(() => {
+      history.pushState({}, "", "/dots/fixture");
+      window.dispatchEvent(new Event("ghrc:route-change"));
+      const now = Date.now();
+      Date.now = () => now + 13_000;
+      document.addEventListener("drop", event => {
+        if (location.pathname.startsWith("/dots/") && event.dataTransfer.files.length) {
+          event.preventDefault();
+          window.dotFile = event.dataTransfer.files[0].name;
+        }
+      });
+    });
+    await drag(page, "dragenter");
+    await drag(page, "drop", ["dot.txt"]);
+    assert.equal(await page.evaluate(() => window.dotFile), "dot.txt");
+    assert.deepEqual(await page.evaluate(() => window.uploaded), ["regular.txt"]);
+    await page.waitForTimeout(350);
+    assert.equal(await page.locator("#ghrc-file-drop-overlay").isVisible(), false);
+    await page.evaluate(() => {
+      history.pushState({}, "", "/c/fixture");
+      window.dispatchEvent(new Event("ghrc:route-change"));
+    });
+    await drag(page, "drop", ["back.txt"]);
+    assert.deepEqual(await page.evaluate(() => window.uploaded), ["regular.txt", "back.txt"]);
   } finally { await page.close(); }
 });
