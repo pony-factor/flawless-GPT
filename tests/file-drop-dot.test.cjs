@@ -58,7 +58,7 @@ test("Dot attachment transfer retains its original drag and completion lifecycle
       ["enter", original], ["over", original, false], ["drop", original, false],
     ]);
     assert.equal(inputChanges, 0);
-    assert.equal(document.querySelector("#ghrc-file-drop-overlay"), null);
+    assert.equal(document.querySelector("#ghrc-file-drop-overlay").hidden, true);
 
     // The same content-script instance must resume regular chat behavior
     // when the user leaves Dot, then stop intercepting at the next Dot.

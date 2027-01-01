@@ -390,6 +390,13 @@ test("Dot receives the original file drop and owns transfer confirmation and pop
       records.id = "dot-transfers";
       document.body.append(records);
       window.dotAttempts = [];
+      window.dotDragging = false;
+      document.addEventListener("dragenter", () => { window.dotDragging = true; });
+      document.addEventListener("dragleave", event => {
+        if (event.dataTransfer.types.includes("Files") && !event.relatedTarget) {
+          window.dotDragging = false;
+        }
+      });
       document.addEventListener("dragenter", event => {
         if (event.dataTransfer.types.includes("Files")) popup.hidden = false;
       });
@@ -414,8 +421,10 @@ test("Dot receives the original file drop and owns transfer confirmation and pop
     });
     await drag(page, "dragenter");
     assert.equal(await page.locator("#incoming-attachment").isVisible(), true);
-    assert.equal(await page.locator("#ghrc-file-drop-overlay").count(), 0);
+    assert.equal(await page.locator("#ghrc-file-drop-overlay").isVisible(), true);
     await drag(page, "drop");
+    assert.equal(await page.locator("#ghrc-file-drop-overlay").isVisible(), false);
+    await page.waitForFunction(() => !window.dotDragging, null, { timeout: 1000 });
     assert.deepEqual(await page.evaluate(() => window.uploaded), []);
     assert.deepEqual(await page.evaluate(() => window.dotAttempts), [["notes.txt"]]);
     assert.equal(await page.locator("#dot-transfers").textContent(), "");
