@@ -123,7 +123,7 @@
             <input id="enable-custom-repository-search" type="checkbox" />
             <span>
               <strong>Enable custom repository search overrides</strong>
-              <small>Shows the + Custom repo button so you can add repositories missing from search. Off by default.</small>
+              <small>Shows the + button in repository search. Add a single repository or index a whole GitHub organization. Off by default.</small>
             </span>
           </label>
           <label class="preference">
@@ -179,6 +179,17 @@
         </fieldset>
 
         <hr class="section-divider" />
+        <fieldset id="website-shortcuts-settings">
+          <legend>Website shortcuts</legend>
+          <p class="help">Add up to 20 links with website favicons between the chat input and repository list. Icons are cached locally when added; unavailable icons use a letter.</p>
+          <div class="website-shortcut-add">
+            <input id="website-shortcut-url" type="text" inputmode="url" autocomplete="url" spellcheck="false" placeholder="https://example.com" aria-label="Website shortcut URL" />
+            <input id="website-shortcut-label" type="text" maxlength="80" placeholder="Label (optional)" aria-label="Website shortcut label" />
+            <button id="add-website-shortcut" class="secondary" type="button">Add shortcut</button>
+          </div>
+          <p id="website-shortcuts-status" class="help" role="status" aria-live="polite"></p>
+          <div id="website-shortcuts-list"></div>
+        </fieldset>
         <fieldset id="pinned-issues-settings">
           <legend>Pinned issues &amp; PRs</legend>
           <p class="help">Pin GitHub issues and pull requests below repositories. Use the GitHub title or enter a custom label.</p>
@@ -757,6 +768,8 @@
     <script src="js/dispatcher/core.js"></script>
     <script src="js/settings/options.js"></script>
     <script src="js/settings/spellcheck-launcher-image.js"></script>
+    <script src="js/dashboard/website-shortcuts-model.js"></script>
+    <script src="js/settings/website-shortcuts-options.js"></script>
     <script src="js/dashboard/pinned-issues-model.js"></script>
     <script src="js/settings/pinned-issues-options.js"></script>
     <script src="js/settings/highlighted-pages-options.js"></script>

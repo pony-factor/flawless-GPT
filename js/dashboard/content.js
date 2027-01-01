@@ -20,6 +20,8 @@
   let repositorySearchShortcut = searchShortcutUtils.normalize();
   const ENABLE_CUSTOM_REPOSITORIES_KEY = "enableCustomRepositorySearch";
   const CUSTOM_REPOSITORIES_KEY = "customRepositorySearchOverrides";
+  const CUSTOM_ORGANIZATIONS_KEY = "customRepositorySearchOrganizations";
+  const ORGANIZATION_LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
   const SHOW_REPOSITORY_TOTAL_KEY = "showRepositoryTotal";
   const SHOW_BULK_MERGE_BUTTON_KEY = "showBulkMergeButton";
   const PERSONAL_REPOSITORY_COLUMN_TITLE_KEY = "personalRepositoryColumnTitle";
@@ -34,6 +36,8 @@
   let repositoryRequest = null;
   let repositorySearchQuery = "";
   let repositoryOverrideDraft = null;
+  let repositoryOverrideStatus = "";
+  let repositoryOverridePending = false;
   let restoreRepositorySearchFocus = false;
   let wootenLinkEntriesRequest = null;
   let layoutObserver = null;
@@ -494,7 +498,7 @@
     if (!matches.length) {
       const empty = document.createElement("p");
       empty.className = "ghrc-search-empty";
-      empty.textContent = "No repositories you have interacted with match this search.";
+      empty.textContent = "No indexed repositories match this search.";
       container.append(empty);
     } else if (!hasQuery && new Set(matches.map(repository => repository.owner.login.toLowerCase())).size > 1) {
       // Empty search shows saved external pins grouped in first-seen owner order.
@@ -535,6 +539,25 @@
     });
   }
 
+  function normalizedCustomOrganizations(value) {
+    const seen = new Set();
+    const organizations = [];
+    for (const group of Array.isArray(value) ? value : []) {
+      if (typeof group?.login !== "string" || !ORGANIZATION_LOGIN.test(group.login)) continue;
+      const key = group.login.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      organizations.push({
+        login: group.login,
+        repositories: normalizedCustomRepositories(group.repositories).filter(repository => (
+          repository.fullName.split("/")[0].toLowerCase() === key
+          && typeof repository.owner.login === "string" && repository.owner.login.toLowerCase() === key
+        )),
+      });
+    }
+    return organizations;
+  }
+
   function requestOptionsPage(connectGithub = false) {
     try {
       chrome.runtime.sendMessage({ type: "open-options", connectGithub }, () => {
@@ -556,6 +579,7 @@
     showRepositoryTotal,
     showBulkMergeButton,
     customRepositories,
+    customOrganizations,
     searchShortcut,
     enableCustomRepositorySearch,
     externalPins,
@@ -627,7 +651,7 @@
       const search = document.createElement("input");
       search.type = "search";
       search.placeholder = "Find a repository…";
-      search.setAttribute("aria-label", "Find a GitHub repository you have interacted with");
+      search.setAttribute("aria-label", "Find a GitHub repository");
       search.autocomplete = "off";
       search.spellcheck = false;
       searchLabel.append(search);
@@ -657,17 +681,17 @@
       overrideButton.setAttribute("aria-expanded", String(!form.hidden));
       const input = document.createElement("input");
       input.type = "text";
-      input.placeholder = "owner/repository";
+      input.placeholder = "owner/repository or organization";
       input.autocomplete = "off";
       input.spellcheck = false;
       input.required = true;
       input.maxLength = 140;
-      input.setAttribute("aria-label", "GitHub repository owner and name");
+      input.setAttribute("aria-label", "GitHub repository or organization");
       input.value = repositoryOverrideDraft ?? "";
       input.addEventListener("input", () => { repositoryOverrideDraft = input.value; });
       const add = document.createElement("button");
       add.type = "submit";
-      add.textContent = "Add repository";
+      add.textContent = "Add to search";
       const cancel = document.createElement("button");
       cancel.type = "button";
       cancel.textContent = "Cancel";
@@ -675,6 +699,7 @@
       const status = document.createElement("p");
       status.className = "ghrc-search-override-status";
       status.setAttribute("role", "status");
+      status.textContent = repositoryOverrideStatus;
       const list = document.createElement("div");
       list.className = "ghrc-search-override-list";
       for (const repository of normalizedCustomRepositories(customRepositories)) {
@@ -703,9 +728,46 @@
         item.append(name, remove);
         list.append(item);
       }
+      for (const organization of normalizedCustomOrganizations(customOrganizations)) {
+        const item = document.createElement("div");
+        const name = document.createElement("a");
+        name.textContent = `${organization.login} · ${organization.repositories.length} repos`;
+        name.href = `https://github.com/orgs/${encodeURIComponent(organization.login)}/repositories`;
+        name.target = "_blank";
+        name.rel = "noopener noreferrer";
+        const refresh = document.createElement("button");
+        refresh.type = "button";
+        refresh.textContent = "Refresh";
+        refresh.setAttribute("aria-label", `Refresh ${organization.login} organization repositories`);
+        refresh.addEventListener("click", () => void saveOverride(organization.login, refresh));
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "Remove";
+        remove.setAttribute("aria-label", `Remove ${organization.login} organization from search`);
+        remove.addEventListener("click", async () => {
+          if (repositoryOverridePending) return;
+          remove.disabled = true;
+          try {
+            const stored = await chrome.storage.local.get({ [CUSTOM_ORGANIZATIONS_KEY]: [] });
+            const next = normalizedCustomOrganizations(stored[CUSTOM_ORGANIZATIONS_KEY])
+              .filter(entry => entry.login.toLowerCase() !== organization.login.toLowerCase());
+            await chrome.storage.local.set({ [CUSTOM_ORGANIZATIONS_KEY]: next });
+          } catch {
+            setStatus("Could not remove organization.");
+            remove.disabled = false;
+          }
+        });
+        item.append(name, refresh, remove);
+        list.append(item);
+      }
+      function setStatus(message) {
+        repositoryOverrideStatus = message;
+        status.textContent = message;
+      }
       form.append(input, add, cancel, status, list);
       function closeOverride() {
         repositoryOverrideDraft = null;
+        setStatus("");
         form.hidden = true;
         overrideButton.setAttribute("aria-expanded", "false");
         search.focus({ preventScroll: true });
@@ -718,7 +780,7 @@
         results.hidden = true;
         form.hidden = false;
         overrideButton.setAttribute("aria-expanded", "true");
-        input.value = /^[a-z0-9-]+\/[a-z0-9._-]+$/i.test(search.value.trim())
+        input.value = /^(?:[a-z0-9-]+\/[a-z0-9._*-]+|[a-z0-9-]+)$/i.test(search.value.trim())
           ? search.value.trim() : "";
         repositoryOverrideDraft = input.value;
         input.focus({ preventScroll: true });
@@ -729,32 +791,55 @@
         event.stopPropagation();
         closeOverride();
       });
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        if (add.disabled) return;
-        status.textContent = "";
-        add.disabled = true;
+      async function saveOverride(raw, control) {
+        if (repositoryOverridePending) return;
+        const entry = raw.trim();
+        const login = entry.replace(/\/\*$/, "");
+        const organizationLookup = ORGANIZATION_LOGIN.test(login) && (entry === login || entry === `${login}/*`);
+        repositoryOverridePending = true;
+        control.disabled = true;
+        setStatus(organizationLookup ? "Loading organization repositories…" : "");
         try {
-          const response = await chrome.runtime.sendMessage({
-            type: "lookup-custom-search-repository",
-            fullName: input.value.trim(),
-          });
-          if (!response?.ok || !response.repository) {
-            throw new Error(response?.error || "Could not find that repository.");
+          if (organizationLookup) {
+            const response = await chrome.runtime.sendMessage({ type: "lookup-custom-search-organization", login });
+            const organization = normalizedCustomOrganizations([response?.organization])[0];
+            if (!response?.ok || !organization) {
+              throw new Error(response?.error || "Could not find that organization.");
+            }
+            const stored = await chrome.storage.local.get({ [CUSTOM_ORGANIZATIONS_KEY]: [] });
+            const groups = normalizedCustomOrganizations(stored[CUSTOM_ORGANIZATIONS_KEY]);
+            const next = groups.filter(entry => entry.login.toLowerCase() !== organization.login.toLowerCase());
+            next.push(organization);
+            const count = organization.repositories.length;
+            const visibility = response.organization.publicOnly ? " public" : "";
+            const notice = response.organization.unavailableTokens
+              ? " Some GitHub connections were unavailable." : "";
+            setStatus(`Indexed ${count}${visibility} ${count === 1 ? "repository" : "repositories"} from ${organization.login}.${notice}`);
+            await chrome.storage.local.set({ [CUSTOM_ORGANIZATIONS_KEY]: next });
+          } else {
+            const response = await chrome.runtime.sendMessage({ type: "lookup-custom-search-repository", fullName: entry });
+            if (!response?.ok || !response.repository) {
+              throw new Error(response?.error || "Could not find that repository.");
+            }
+            const stored = await chrome.storage.local.get({ [CUSTOM_REPOSITORIES_KEY]: [] });
+            const previous = normalizedCustomRepositories(stored[CUSTOM_REPOSITORIES_KEY]);
+            const additions = previous.filter(entry => (
+              entry.fullName.toLowerCase() !== response.repository.fullName.toLowerCase()
+            ));
+            additions.push(response.repository);
+            setStatus("Repository added to search overrides.");
+            await chrome.storage.local.set({ [CUSTOM_REPOSITORIES_KEY]: additions.slice(-50) });
           }
-          const stored = await chrome.storage.local.get({ [CUSTOM_REPOSITORIES_KEY]: [] });
-          const previous = normalizedCustomRepositories(stored[CUSTOM_REPOSITORIES_KEY]);
-          const additions = previous.filter((entry) => (
-            entry.fullName.toLowerCase() !== response.repository.fullName.toLowerCase()
-          ));
-          additions.push(response.repository);
-          await chrome.storage.local.set({ [CUSTOM_REPOSITORIES_KEY]: additions.slice(-50) });
-          status.textContent = "Repository added to search overrides.";
         } catch (error) {
-          status.textContent = error.message || "Repository lookup failed.";
+          setStatus(error.message || "Repository lookup failed.");
         } finally {
-          add.disabled = false;
+          control.disabled = false;
+          repositoryOverridePending = false;
         }
+      }
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        void saveOverride(input.value, add);
       });
 
       const results = document.createElement("div");
@@ -1143,6 +1228,7 @@
     personalRepositoryColumnTitle,
     showWootenLinkSearch,
     customRepositories,
+    customOrganizations,
     searchShortcut,
     enableCustomRepositorySearch,
   ) {
@@ -1153,6 +1239,7 @@
       ...payload.repositories,
       ...(payload.searchRepositories || []),
       ...normalizedCustomRepositories(enableCustomRepositorySearch ? customRepositories : []),
+      ...(enableCustomRepositorySearch ? normalizedCustomOrganizations(customOrganizations).flatMap(group => group.repositories) : []),
     ]) {
       const key = repository.fullName.toLowerCase();
       if (!knownRepositories.has(key)) knownRepositories.set(key, repository);
@@ -1205,6 +1292,7 @@
       !widget.hasAttribute("data-ghrc-search-only") && showRepositoryTotal,
       !widget.hasAttribute("data-ghrc-search-only") && showBulkMergeButton,
       customRepositories,
+      customOrganizations,
       searchShortcut,
       enableCustomRepositorySearch,
       externalPins,
@@ -1297,6 +1385,7 @@
           [SHOW_REPOSITORY_SEARCH_KEY]: true,
           [REPOSITORY_SEARCH_SHORTCUT_KEY]: searchShortcutUtils.DEFAULT,
           [CUSTOM_REPOSITORIES_KEY]: [],
+          [CUSTOM_ORGANIZATIONS_KEY]: [],
           [ENABLE_CUSTOM_REPOSITORIES_KEY]: false,
           [SHOW_REPOSITORY_TOTAL_KEY]: true,
           [SHOW_BULK_MERGE_BUTTON_KEY]: true,
@@ -1325,6 +1414,7 @@
           stored[PERSONAL_REPOSITORY_COLUMN_TITLE_KEY],
           Boolean(stored[SHOW_WOOTEN_LINK_SEARCH_KEY]),
           stored[CUSTOM_REPOSITORIES_KEY],
+          stored[CUSTOM_ORGANIZATIONS_KEY],
           repositorySearchShortcut,
           Boolean(stored[ENABLE_CUSTOM_REPOSITORIES_KEY]),
         );
@@ -1480,6 +1570,7 @@
       || changes.ownerGroupsPerPage
       || changes.enableCustomRepositorySearch
       || changes.customRepositorySearchOverrides
+      || changes[CUSTOM_ORGANIZATIONS_KEY]
       || changes.showRepositoryTotal
       || changes.showBulkMergeButton
       || changes.personalRepositoryColumnTitle
