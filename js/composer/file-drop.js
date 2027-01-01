@@ -13,6 +13,13 @@
   let confirmationTimer = null;
   let confirmationToken = 0;
 
+  // Dot has its own native transfer lifecycle. Injecting files through a
+  // generic ChatGPT input can upload bytes without registering the incoming
+  // attachment or completing the native drop. Leave the real events untouched.
+  function isDotPage() {
+    return /^\/dots(?:\/|$)/i.test(location.pathname);
+  }
+
   function composerInput() {
     const fromQueue = globalThis.__ghrcMessageQueue?.findComposerInput?.();
     if (fromQueue?.isConnected) return fromQueue;
@@ -63,7 +70,8 @@
     const token = ++confirmationToken;
     const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
     function check() {
-      if (token !== confirmationToken || !context.active() || !composer.isConnected) return;
+      if (token !== confirmationToken || !context.active() || !composer.isConnected
+          || isDotPage()) return;
       if (attachmentCount(composer) >= previousCount + fileCount) {
         confirmationTimer = null;
         return;
@@ -177,7 +185,7 @@
   }
 
   function onDragEnter(event) {
-    if (!context.active() || !isFileDrag(event) || !composerInput()) return;
+    if (!context.active() || isDotPage() || !isFileDrag(event) || !composerInput()) return;
     // Keep the native drag lifecycle intact in case the upload input vanishes
     // before drop. The overlay is visual only until we can commit the handoff.
     depth++;
@@ -185,7 +193,7 @@
   }
 
   function onDragOver(event) {
-    if (!context.active() || !isFileDrag(event)) return;
+    if (!context.active() || isDotPage() || !isFileDrag(event)) return;
     const composer = composerInput();
     if (!composer) return;
     // Allow the page's native drag handlers to prepare their own fallback.
@@ -202,7 +210,7 @@
   }
 
   function onDrop(event) {
-    if (!context.active() || !isFileDrag(event)) return;
+    if (!context.active() || isDotPage() || !isFileDrag(event)) return;
     const composer = composerInput();
     if (!composer) { reset(); return; }
 
@@ -247,7 +255,7 @@
   function preventUnhandledFileDrop(event) {
     // Runs after ChatGPT's target handlers, preserving native attachment
     // processing while preventing browser file:// navigation/text insertion.
-    if (context.active() && isFileDrag(event) && composerInput()) event.preventDefault();
+    if (context.active() && !isDotPage() && isFileDrag(event) && composerInput()) event.preventDefault();
   }
 
   function onEscape(event) {
