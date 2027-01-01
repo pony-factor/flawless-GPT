@@ -34,6 +34,18 @@ test("DOMException diagnostics contain a readable name, message, and action", as
   assert.equal(await context.run(() => 42), 42);
 });
 
+test("direct stackless DOMExceptions identify the reporting call site", () => {
+  const { context, warnings } = fixture();
+  const error = new DOMException("Access denied", "SecurityError");
+  Object.defineProperty(error, "stack", { value: undefined });
+  function reportStorageFailure() { context.handleError(error); }
+  reportStorageFailure();
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0][0], /reportStorageFailure/);
+  assert.match(warnings[0][0], /SecurityError: Access denied/);
+  assert.equal(context.active(), true);
+});
+
 test("direct errors retain their stack and message", () => {
   const { context, warnings } = fixture();
   const error = new Error("Unexpected failure");
