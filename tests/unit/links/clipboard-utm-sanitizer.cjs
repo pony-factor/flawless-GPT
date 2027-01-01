@@ -562,3 +562,57 @@ test('rich copy strips tracking through a formatting error and never retries wit
     dom.window.close();
   }
 });
+
+test('Dot Copy as Markdown preserves literal backticks, code spans, and code fences', async () => {
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM([
+    '<article class="message-row">',
+    '<div class="message-text">',
+    '<p>Literal &#96; and &#96;&#96;.</p>',
+    '<p><code>inline</code> <code>&#96;inside&#96;</code> <code>one&#96;&#96;two</code> <code>&#96;</code>.</p>',
+    '<pre><code class="language-js">const text = &#96;hi&#96;;\n&#96;&#96;&#96;\n</code></pre>',
+    '</div><div class="message-inline-actions"></div>',
+    '</article>',
+    '<article class="message-row self"><div class="message-text">User</div><div class="message-inline-actions"></div></article>',
+  ].join(''), { url: 'https://chatgpt.com/dots/fixture', runScripts: 'outside-only' });
+  const { window } = dom;
+  const writes = [];
+  class Clipboard {
+    async writeText(value) { writes.push(value); }
+  }
+  window.Clipboard = Clipboard;
+  Object.defineProperty(window.navigator, 'clipboard', { value: new Clipboard() });
+  try {
+    for (const vendor of ['turndown.js', 'turndown-plugin-gfm.js']) {
+      window.eval(fs.readFileSync(path.join(__dirname, '../../../vendor', vendor), 'utf8'));
+    }
+    window.eval(source);
+    const buttons = window.document.querySelectorAll('[data-ghrc-dot-copy]');
+    assert.equal(buttons.length, 1);
+    buttons[0].click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(writes, [
+      [
+        'Literal \\` and \\`\\`.',
+        '',
+        '`inline` `` `inside` `` `one``two` `` ` ``.',
+        '',
+        '````js',
+        'const text = `hi`;',
+        '```',
+        '````',
+      ].join('\n'),
+    ]);
+    assert.equal(buttons[0].title, 'Copied');
+    window.history.pushState({}, '', '/c/example');
+    window.dispatchEvent(new window.Event('ghrc:route-change'));
+    assert.equal(window.document.querySelector('[data-ghrc-dot-copy]'), null);
+    await window.navigator.clipboard.writeText('Native `code` and \\` literal');
+    assert.equal(writes[1], 'Native `code` and \\` literal');
+  } finally {
+    window.history.replaceState({}, '', '/c/fixture');
+    window.dispatchEvent(new window.Event('ghrc:route-change'));
+    await Promise.resolve();
+    dom.window.close();
+  }
+});
