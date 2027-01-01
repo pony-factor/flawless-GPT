@@ -467,7 +467,7 @@
     const isNode = value && typeof value.cloneNode === "function";
     if (!isNode && !htmlFragment && !/^\s*(?:<!doctype html[^>]*>\s*)?<html[\s>]/i.test(value)) return value;
     const root = isNode ? value.cloneNode(true) : new DOMParser().parseFromString(value, "text/html").body;
-    root.querySelectorAll('button, script, style, [aria-hidden="true"]').forEach(node => node.remove());
+    root.querySelectorAll('button, script, style, [aria-hidden="true"], .ghrc-link-actions').forEach(node => node.remove());
     for (const item of root.querySelectorAll('li[data-checked]')) {
       if (item.querySelector('input[type="checkbox"]')) continue;
       const input = root.ownerDocument.createElement("input");
@@ -501,6 +501,73 @@
       replacement: (_, node) => node.getAttribute("href"),
     });
     return converter.turndown(root);
+  }
+  const dotButton = '[data-ghrc-dot-copy]';
+  const dotResponse = 'article.message-row:not(.self)';
+  const onDot = () => /^\/dots(?:\/|$)/.test(location.pathname);
+
+  function syncDotButtons() {
+    if (!onDot()) {
+      document.querySelectorAll(dotButton).forEach(button => button.remove());
+      return;
+    }
+    for (const actions of document.querySelectorAll('.message-inline-actions')) {
+      const row = actions.closest(dotResponse);
+      const existing = actions.querySelector(dotButton);
+      if (!row?.querySelector('.message-text')) {
+        existing?.remove();
+        continue;
+      }
+      if (existing) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'button ghost icon-button message-action-button';
+      button.setAttribute('data-ghrc-dot-copy', '');
+      button.setAttribute('aria-label', 'Copy as Markdown');
+      button.title = 'Copy as Markdown';
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.setAttribute('width', '16');
+      icon.setAttribute('height', '16');
+      icon.setAttribute('viewBox', '0 0 16 16');
+      icon.setAttribute('fill', 'none');
+      icon.setAttribute('stroke', 'currentColor');
+      icon.setAttribute('stroke-width', '1.5');
+      const outline = document.createElementNS(icon.namespaceURI, 'path');
+      outline.setAttribute('d', 'M5 3H4a1.5 1.5 0 0 0-1.5 1.5V13A1.5 1.5 0 0 0 4 14.5h8a1.5 1.5 0 0 0 1.5-1.5V4.5A1.5 1.5 0 0 0 12 3h-1M5 1.5h6v3H5z');
+      icon.append(outline);
+      button.append(icon);
+      button.addEventListener('click', async event => {
+        event.stopPropagation();
+        const content = row.querySelector('.message-text');
+        if (!onDot() || !content) return;
+        try {
+          await clipboard.writeText(writingMarkdown(content, true));
+          button.textContent = '✓';
+          button.title = 'Copied';
+        } catch {
+          button.textContent = '!';
+          button.title = 'Copy failed';
+        }
+        clearTimeout(button.resetTimer);
+        button.resetTimer = setTimeout(() => {
+          button.replaceChildren(icon);
+          button.title = 'Copy as Markdown';
+        }, 1600);
+      });
+      actions.append(button);
+    }
+  }
+
+  if (typeof MutationObserver !== 'undefined') {
+    const observer = new MutationObserver(syncDotButtons);
+    function updateDotRoute() {
+      observer.disconnect();
+      if (onDot()) observer.observe(document, { childList: true, subtree: true });
+      syncDotButtons();
+    }
+    window.addEventListener('ghrc:route-change', updateDotRoute);
+    updateDotRoute();
   }
   let responseCopy = null;
   let commandCopy = null;
