@@ -765,3 +765,33 @@ button.secondary {
 
 .spellcheck-launcher-artwork-controls button { justify-self: start; }
 #spellcheck-launcher-image-status { flex-basis: 100%; min-height: 1em; margin: 0; }
+
+.website-shortcut-add {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.website-shortcut-add input {
+  min-width: 0;
+}
+.website-shortcut-setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+.website-shortcut-setting input {
+  width: 100%;
+}
+.website-shortcut-setting small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 550px) {
+  .website-shortcut-add {
+    grid-template-columns: 1fr;
+  }
+}
