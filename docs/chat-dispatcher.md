@@ -84,6 +84,6 @@ If the separate Studio extension is still installed on your computer, disable it
 
 ## Tests
 
-Install the development-only DOM fixture dependency with `npm install --no-save --package-lock=false jsdom@26.1.0`, then run `node --test tests/chat-dispatcher-*.test.cjs tests/message-queue.test.cjs tests/settings-markup.test.cjs`.
+Install the development-only DOM fixture dependency with `npm install --no-save --package-lock=false jsdom@26.1.0`, then run `node --test tests/unit/dispatcher/chat-dispatcher-*.cjs tests/unit/composer/message-queue.cjs tests/unit/settings/settings-markup.cjs`.
 
 The regression workflow installs the same fixture dependency and includes dispatcher tests in the existing required unit-test step.

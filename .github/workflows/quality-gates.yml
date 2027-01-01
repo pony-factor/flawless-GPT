@@ -86,7 +86,7 @@ jobs:
       - name: Restore test dependencies
         run: tar -xzf node-dependencies.tar.gz && rm node-dependencies.tar.gz
       - name: Run complete Node unit suite
-        run: node --test tests/*.test.cjs
+        run: node --test tests/unit/*/*.cjs
 
   python-native:
     name: Python native host
@@ -104,7 +104,7 @@ jobs:
       - name: Compile native Python sources
         run: python -m compileall -q native
       - name: Test native host and report publisher
-        run: python -m unittest discover -s tests -p '*_test.py' -v
+        run: for suite in tests/native/*.py; do python "$suite" -v || exit; done
 
   # The message-queue tests are top-level tests. Assign cases exclusively in
   # this order: scrolling, rich clipboard/attachments, composer/draft,
@@ -121,32 +121,34 @@ jobs:
         include:
           - name: Chromium extension startup
             command: |
-              node --test tests/compact-startup.browser.cjs tests/dashboard-startup.browser.cjs tests/refresh-view.browser.cjs tests/dispatcher-settings.browser.cjs
-              node --test --test-name-pattern="reasoning policy" tests/chat-display.browser.cjs
+              node --test tests/browser/chat/compact-startup.cjs tests/browser/dashboard/dashboard-startup.cjs tests/browser/chat/refresh-view.cjs tests/browser/dispatcher/dispatcher-settings.cjs
+              node --test --test-name-pattern="reasoning policy" tests/browser/chat/chat-display.cjs
           - name: Chromium Flawless mascot visibility
-            command: node --test tests/flawless-corner.browser.cjs
+            command: node --test tests/browser/dashboard/flawless-corner.cjs
           - name: Chromium sidebar hover and per-tab state
-            command: node --test tests/sidebar-hover.browser.cjs tests/sidebar-tab-state.browser.cjs
+            command: node --test tests/browser/sidebar/sidebar-hover.cjs tests/browser/sidebar/sidebar-tab-state.cjs
           - name: Chromium message queue and delivery
-            command: node --test --test-name-pattern='^(?!.*(?:[Ss]croll|[Rr]eflow|[Cc]lipboard|[Aa]ttachment|[Aa]pp (mention|identity|chip|restoration)|[Pp]lugin|file (bytes|cards)|queues an image|saved image-only|selected text|[Cc]omposer|[Dd]raft|[Rr]esponse|[Aa]ssistant|[Gg]enerat|[Tt]hinking|[Hh]istory|[Ww]ork completion|image-only reply|[Cc]ompletion|[Ss]treaming)).*$' tests/message-queue.browser.cjs
+            command: node --test --test-name-pattern='^(?!.*(?:[Ss]croll|[Rr]eflow|[Cc]lipboard|[Aa]ttachment|[Aa]pp (mention|identity|chip|restoration)|[Pp]lugin|file (bytes|cards)|queues an image|saved image-only|selected text|[Cc]omposer|[Dd]raft|[Rr]esponse|[Aa]ssistant|[Gg]enerat|[Tt]hinking|[Hh]istory|[Ww]ork completion|image-only reply|[Cc]ompletion|[Ss]treaming)).*$' tests/browser/composer/message-queue.cjs
           - name: Chromium response lifecycle
-            command: node --test --test-name-pattern='^(?!.*(?:[Ss]croll|[Rr]eflow|[Cc]lipboard|[Aa]ttachment|[Aa]pp (mention|identity|chip|restoration)|[Pp]lugin|file (bytes|cards)|queues an image|saved image-only|selected text|[Cc]omposer|[Dd]raft)).*(?:[Rr]esponse|[Aa]ssistant|[Gg]enerat|[Tt]hinking|[Hh]istory|[Ww]ork completion|image-only reply|[Cc]ompletion|[Ss]treaming)' tests/message-queue.browser.cjs
+            command: node --test --test-name-pattern='^(?!.*(?:[Ss]croll|[Rr]eflow|[Cc]lipboard|[Aa]ttachment|[Aa]pp (mention|identity|chip|restoration)|[Pp]lugin|file (bytes|cards)|queues an image|saved image-only|selected text|[Cc]omposer|[Dd]raft)).*(?:[Rr]esponse|[Aa]ssistant|[Gg]enerat|[Tt]hinking|[Hh]istory|[Ww]ork completion|image-only reply|[Cc]ompletion|[Ss]treaming)' tests/browser/composer/message-queue.cjs
           - name: Chromium composer and draft preservation
-            command: node --test --test-name-pattern='^(?!.*(?:[Ss]croll|[Rr]eflow|[Cc]lipboard|[Aa]ttachment|[Aa]pp (mention|identity|chip|restoration)|[Pp]lugin|file (bytes|cards)|queues an image|saved image-only|selected text)).*(?:[Cc]lipboard|[Aa]ttachment|[Aa]pp (mention|identity|chip|restoration)|[Pp]lugin|file (bytes|cards)|queues an image|saved image-only|selected text|[Cc]omposer|[Dd]raft)' tests/message-queue.browser.cjs
+            command: node --test --test-name-pattern='^(?!.*(?:[Ss]croll|[Rr]eflow|[Cc]lipboard|[Aa]ttachment|[Aa]pp (mention|identity|chip|restoration)|[Pp]lugin|file (bytes|cards)|queues an image|saved image-only|selected text)).*(?:[Cc]lipboard|[Aa]ttachment|[Aa]pp (mention|identity|chip|restoration)|[Pp]lugin|file (bytes|cards)|queues an image|saved image-only|selected text|[Cc]omposer|[Dd]raft)' tests/browser/composer/message-queue.cjs
           - name: Chromium clipboard, attachments and app mentions
-            command: node --test --test-name-pattern='^(?!.*(?:[Ss]croll|[Rr]eflow)).*(?:[Cc]lipboard|[Aa]ttachment|[Aa]pp (mention|identity|chip|restoration)|[Pp]lugin|file (bytes|cards)|queues an image|saved image-only|selected text)' tests/message-queue.browser.cjs
+            command: |
+              node --test --test-name-pattern='^(?!.*(?:[Ss]croll|[Rr]eflow)).*(?:[Cc]lipboard|[Aa]ttachment|[Aa]pp (mention|identity|chip|restoration)|[Pp]lugin|file (bytes|cards)|queues an image|saved image-only|selected text)' tests/browser/composer/message-queue.cjs
+              node --test tests/browser/composer/file-drop.cjs
           - name: Chromium scrolling and layout
-            command: node --test --test-name-pattern='[Ss]croll|[Rr]eflow' tests/message-queue.browser.cjs
+            command: node --test --test-name-pattern='[Ss]croll|[Rr]eflow' tests/browser/composer/message-queue.cjs
           - name: Chromium fresh chat draft safety
-            command: node --test tests/fresh-chat-draft.browser.cjs
+            command: node --test tests/browser/composer/fresh-chat-draft.cjs
           - name: Chromium manual research storage
-            command: node --test tests/manual-research-storage.browser.cjs
+            command: node --test tests/browser/research/manual-research-storage.cjs
           - name: Chromium manual web search controls
-            command: node --test tests/disable-manual-web-search.browser.cjs
+            command: node --test tests/browser/chat/disable-manual-web-search.cjs
           - name: Chromium links and source-image safety
             command: |
-              node --test --test-name-pattern="source SVG event handlers" tests/unavailable-images.browser.cjs
-              node --test --test-name-pattern="modern conversation roles|own-message links|external-link arrows|hidden arrow wrappers" tests/external-links.browser.cjs
+              node --test --test-name-pattern="source SVG event handlers" tests/browser/links/unavailable-images.cjs
+              node --test --test-name-pattern="modern conversation roles|own-message links|external-link arrows|hidden arrow wrappers" tests/browser/links/external-links.cjs
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -168,9 +170,9 @@ jobs:
       matrix:
         include:
           - name: Chromium highlights and YouTube (advisory)
-            command: node --test tests/highlighted-pages.browser.cjs tests/youtube-search.browser.cjs
+            command: node --test tests/browser/dashboard/highlighted-pages.cjs tests/browser/launchers/youtube-search.cjs
           - name: Chromium external links (extended, advisory)
-            command: node --test --test-name-pattern='^(?!.*(?:modern conversation roles|own-message links|external-link arrows|hidden arrow wrappers)).*$' tests/external-links.browser.cjs
+            command: node --test --test-name-pattern='^(?!.*(?:modern conversation roles|own-message links|external-link arrows|hidden arrow wrappers)).*$' tests/browser/links/external-links.cjs
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
