@@ -22,7 +22,10 @@
     const name = error?.name || "Error";
     const message = error?.message || String(error);
     const stack = typeof error?.stack === "string" ? error.stack : "";
-    const label = action ? ` (${action})` : "";
+    // Direct callers can also receive a stackless browser exception. Include
+    // their reporting site without replacing an originating exception stack.
+    const caller = action || (!stack && new Error().stack?.split("\n")[2]?.trim());
+    const label = caller ? ` (${caller})` : "";
     console.warn(`Flawless ChatGPT action failed${label}: ${name}: ${message}${stack ? `\n${stack}` : ""}`);
   }
   async function run(action) {

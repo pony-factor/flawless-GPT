@@ -71,6 +71,14 @@ node --test tests/browser/links/external-links.cjs
 
 On Linux, browser system dependencies may also be needed (CI uses `npx playwright install --with-deps chromium`). Some harnesses support local Brave or `BRAVE_PATH`; follow the individual test's executable selection when needed. Run the focused feature test as well as the broad suite. Browser fixtures exercise representative DOM and lifecycle behavior; they do not certify that every live ChatGPT layout works.
 
+### Browser exception diagnostics
+
+The original report displayed `Flawless ChatGPT action failed: [object DOMException]` on ChatGPT, with only the extension-context wrapper in the reported stack. The triggering action, exception name, message, and originating stack were not captured. The diagnostic and session-storage fixes in f63413112fbf4dd0665839c020ca9eb3f942aa7d corrected a reproducible storage failure, but have not established the original incident's cause. Direct error reports now include the reporting call site if no exception stack or action label is available; that call site identifies the handler, not necessarily the underlying browser operation.
+
+If the original failure recurs, reload the unpacked extension, refresh ChatGPT, repeat the triggering action, and record the exception name, message, action, and stack without including private conversation contents. Use the diagnostic evidence to identify the actual operation, then add a focused regression for that failure. Unexpected exceptions remain visible; only invalidated extension contexts are intentionally stopped.
+
+The [manual research storage fixture](../tests/browser/research/manual-research-storage.cjs) covers manual research import, ordinary-draft disarming, client navigation, and reload with working or denied session storage. The in-document fallback intentionally cannot survive a full document reload. All six cases passed in Chromium 145.0.7632.6 and in disposable macOS Brave 159.1.101.63 with Flawless 1.7.5 on December 20, 2026. The original Node suite passed all 581 cases, and [the fix's CI run](https://github.com/pony-factor/flawless-GPT/actions/runs/49971320584) and [main follow-up](https://github.com/pony-factor/flawless-GPT/actions/runs/49972020076) each passed 22 jobs, including the regression aggregate. A subsequent disposable Brave run covered 448 browser cases across 40 files and all 590 Node cases. In a separate reload check, Brave replaced the unpacked extension service worker under the same ID, preserved synthetic extension storage, and did not reload the open fixture document. These checks used no signed-in content and did not reproduce the original live-site incident.
+
 ## Continuous integration
 
 Two workflows run on PRs and pushes to main:
