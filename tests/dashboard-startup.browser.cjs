@@ -76,6 +76,17 @@ test("cached dashboard controls and highlights mount before the host page finish
         }).catch(error => reply({ok:false,error:String(error)}));
         return true;
       }
+      else if (message.type === "lookup-custom-search-organization") {
+        const login = message.login;
+        void chrome.storage.local.get({ fixtureOrgRevision: 1 }).then(({ fixtureOrgRevision }) => {
+          const names = fixtureOrgRevision === 1 ? ["first", "second"] : ["first", "refreshed"];
+          reply({ ok: true, organization: { login, publicOnly: true, repositories: names.map(name => ({
+            name, fullName: login + "/" + name, url: "https://github.com/" + login + "/" + name,
+            owner: { login, type: "Organization" },
+          })) } });
+        });
+        return true;
+      }
       else {
         const observed = message.type === "open-wooten-link" ? { fixtureWootenSearchUrl: message.url }
           : message.type === "open-chat-dispatcher" ? { fixtureOpenedDispatcher: message.sameTab === true }
@@ -574,6 +585,33 @@ test("cached dashboard controls and highlights mount before the host page finish
     await overrideForm.getByRole("button", { name: "Cancel" }).click();
     await searchResults.getByText("external/project", { exact: true }).waitFor();
     assert.equal(await repoSearch.inputValue(), "external/project");
+    await repoSearch.press("Escape");
+    await customToggle.click();
+    await overrideInput.fill("example-org/*");
+    await overrideForm.getByRole("button", { name: "Add to search" }).click();
+    await overrideForm.getByText("example-org · 2 repos", { exact: true }).waitFor();
+    await overrideForm.getByText("Indexed 2 public repositories from example-org.", { exact: true }).waitFor();
+    await overrideForm.getByRole("button", { name: "Cancel" }).click();
+    await repoSearch.fill("example-org/second");
+    await searchResults.getByText("example-org/second", { exact: true }).waitFor();
+    assert.equal(await widget.locator('.ghrc-owner-column[aria-label="example-org repositories"]').count(), 0);
+    await control.evaluate(() => chrome.storage.local.set({ fixtureOrgRevision: 2 }));
+    await customToggle.click();
+    await overrideForm.getByRole("button", { name: "Refresh example-org organization repositories" }).click();
+    await control.waitForFunction(async () => {
+      const { customRepositorySearchOrganizations } = await chrome.storage.local.get("customRepositorySearchOrganizations");
+      return customRepositorySearchOrganizations[0].repositories.some(repo => repo.name === "refreshed");
+    });
+    await overrideForm.getByRole("button", { name: "Cancel" }).click();
+    await repoSearch.fill("example-org/refreshed");
+    await searchResults.getByText("example-org/refreshed", { exact: true }).waitFor();
+    await customToggle.click();
+    await overrideForm.getByRole("button", { name: "Remove example-org organization from search" }).click();
+    await overrideForm.getByText("example-org · 2 repos", { exact: true }).waitFor({ state: "detached" });
+    await overrideForm.getByText("local/sample", { exact: true }).waitFor();
+    await overrideForm.getByRole("button", { name: "Cancel" }).click();
+    await repoSearch.fill("example-org/refreshed");
+    assert.equal(await searchResults.getByText("example-org/refreshed", { exact: true }).count(), 0);
     await repoSearch.press("Escape");
     // Simulate missing metadata after a refresh, without removing the saved pin.
     await control.evaluate(() => chrome.storage.local.set({
