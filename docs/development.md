@@ -54,9 +54,9 @@ Use Node.js 22 or 24 and Python 3.11 or 3.12 to match CI. From the repository ro
 npm install --no-save --package-lock=false playwright@1.58.2 jsdom@26.1.0
 git ls-files -z '*.js' '*.cjs' | xargs -0 -n 1 node --check
 node tests/ci/validate-extension.cjs
-node --test tests/*.test.cjs
+node --test tests/unit/*/*.cjs
 python3 -m compileall -q native
-python3 -m unittest discover -s tests -p '*_test.py' -v
+for suite in tests/native/*.py; do python3 "$suite" -v || exit; done
 ```
 
 For browser regressions, install Playwright Chromium and point the browser harness at that executable:
@@ -64,9 +64,9 @@ For browser regressions, install Playwright Chromium and point the browser harne
 ```sh
 npx playwright install chromium
 export BROWSER_EXECUTABLE="$(node -p 'require("playwright").chromium.executablePath()')"
-node --test tests/compact-startup.browser.cjs tests/dashboard-startup.browser.cjs tests/refresh-view.browser.cjs
-node --test --test-name-pattern="reasoning policy" tests/chat-display.browser.cjs
-node --test tests/external-links.browser.cjs
+node --test tests/browser/chat/compact-startup.cjs tests/browser/dashboard/dashboard-startup.cjs tests/browser/chat/refresh-view.cjs
+node --test --test-name-pattern="reasoning policy" tests/browser/chat/chat-display.cjs
+node --test tests/browser/links/external-links.cjs
 ```
 
 On Linux, browser system dependencies may also be needed (CI uses `npx playwright install --with-deps chromium`). Some harnesses support local Brave or `BRAVE_PATH`; follow the individual test's executable selection when needed. Run the focused feature test as well as the broad suite. Browser fixtures exercise representative DOM and lifecycle behavior; they do not certify that every live ChatGPT layout works.
